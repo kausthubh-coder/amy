@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { findLocalMatch, relevantKnownFoods } from "../src/agent/match";
+import { findLocalMatch, relevantKnownFoods, rowsKnownOnEnter } from "../src/agent/match";
 import { biasMultiplier, draftPartsFromLine, normalizeItem, parseAgentPayload, parseModelJson } from "../src/agent/parse";
 import { contextBlock, shouldUseWebSearch, textUserPrompt } from "../src/agent/prompt";
+import { buildLineRows } from "../src/domain/lines";
 import { FoodCorrection, SavedMeal } from "../src/domain/types";
 
 test("undercounted calories are lifted to match macros", () => {
@@ -115,6 +116,21 @@ test("repeat foods resolve locally, with quantities", () => {
   assert.equal(findLocalMatch("3 blueberries", [{ ...sandwich, key: "blueberry" }], [])?.macros.calories, 1080);
   assert.equal(findLocalMatch("latte 190 cal", corrections, savedMeals)?.kind, "inline");
   assert.equal(findLocalMatch("turkey sandwich", corrections, savedMeals), null);
+});
+
+test("Enter logs known food at once and leaves the rest for the AI", () => {
+  const loggedNow = (before: string, after: string) => {
+    const pending = buildLineRows(after, [], {}).filter((row) => row.completed && row.text.trim());
+    return rowsKnownOnEnter(before, after, pending, corrections, savedMeals).map((row) => row.text);
+  };
+  assert.deepEqual(loggedNow("protein shake", "protein shake\n"), ["protein shake"]);
+  // Enter in the middle finishes the first half only; the second is still being typed.
+  assert.deepEqual(loggedNow("latte 190 cal muffin 300 cal", "latte 190 cal\n muffin 300 cal"), ["latte 190 cal"]);
+  // A paste of several lines: known ones log, one row each, and the unknown one waits for the AI.
+  assert.deepEqual(loggedNow("", "protein shake\npad thai\nlatte 190 cal\nprotein shake\n"), ["protein shake", "latte 190 cal", "protein shake"]);
+  // Typing inside a finished line must not log a half-typed number.
+  assert.deepEqual(loggedNow("latte 1 ca\ntoast", "latte 1 cal\ntoast"), []);
+  assert.deepEqual(loggedNow("pad thai\nlatte 190 cal\n", "pad thai\nlatte 190 cal"), []);
 });
 
 test("known foods are filtered to the lines being estimated", () => {

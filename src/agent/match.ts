@@ -124,3 +124,13 @@ export function relevantKnownFoods(lines: string[], corrections: FoodCorrection[
     .slice(0, limit)
     .map(({ name, servingLabel, macros }) => ({ name, servingLabel, macros }));
 }
+
+/**
+ * The rows to log the moment a change finishes a line (Enter, or a paste of several lines): the ones
+ * this phone can answer without the AI. An edit inside a line returns none, because "latte 1 cal" may
+ * be on its way to "latte 190 cal".
+ */
+export function rowsKnownOnEnter<Row extends { text: string }>(previousText: string, nextText: string, pending: Row[], corrections: FoodCorrection[], savedMeals: SavedMeal[]): Row[] {
+  if (nextText.split("\n").length <= previousText.split("\n").length) return [];
+  return pending.filter((row) => findLocalMatch(row.text.trim(), corrections, savedMeals));
+}

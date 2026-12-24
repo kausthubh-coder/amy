@@ -25,7 +25,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AgentError } from "../agent/client";
 import { estimateTextLines } from "../agent/estimate";
-import { findLocalMatch, relevantKnownFoods } from "../agent/match";
+import { findLocalMatch, relevantKnownFoods, rowsKnownOnEnter } from "../agent/match";
 import { DraftParts } from "../agent/parse";
 import { shouldUseWebSearch } from "../agent/prompt";
 import { InteractivePressable } from "../components/InteractivePressable";
@@ -212,6 +212,8 @@ export function TodayScreen({
   const entriesRef = useRef<FoodEntry[]>([]);
   const statusRef = useRef<Record<string, LineStatus>>({});
   const lineRunRef = useRef<Record<string, number>>({});
+  // The note as the estimate effect last saw it, to tell a finished line from typing inside one.
+  const analyzedTextRef = useRef("");
   const lineEditsRef = useRef<LineEdits>(noLineEdits());
   const removalRef = useRef<{ removed: FoodEntry[]; undoText: string; text: string; at: number } | null>(null);
   const externalNoteRef = useRef("");
@@ -663,13 +665,20 @@ export function TodayScreen({
     [deleteEntry, reestimateEntry, showToast, undoRemoval, updateEntry]
   );
 
+  const pendingRows = useCallback(
+    (finishLast: boolean) =>
+      buildLineRows(workingTextRef.current, entriesRef.current, statusRef.current, finishLast).filter(
+        (row) => row.completed && !row.entry && !row.status && isLoggableLine(row.text) && !notFoodLines.has(row.norm)
+      ),
+    []
+  );
+
   const analyzePending = useCallback(
     (finishLast: boolean) => {
-      const rows = buildLineRows(workingTextRef.current, entriesRef.current, statusRef.current, finishLast);
-      const pending = rows.filter((row) => row.completed && !row.entry && !row.status && isLoggableLine(row.text) && !notFoodLines.has(row.norm));
+      const pending = pendingRows(finishLast);
       if (pending.length) void analyzeRows(pending);
     },
-    [analyzeRows]
+    [analyzeRows, pendingRows]
   );
 
   // Before another day is shown: save the note and finish its lines, so none stays unlogged or stale there.
@@ -682,10 +691,15 @@ export function TodayScreen({
   // Estimate completed lines that have no entry yet. Everything pending goes out as one batch.
   // Nothing is estimated while dictation is still producing interim text.
   useEffect(() => {
+    const previousText = analyzedTextRef.current;
+    analyzedTextRef.current = workingText;
     if (!data || listening) return;
+    // The pause below batches lines for the AI and lets half-typed ones settle. Known food needs neither.
+    const known = rowsKnownOnEnter(previousText, workingText, pendingRows(commitLastRef.current), data.corrections, data.savedMeals);
+    if (known.length) void analyzeRows(known);
     const timer = setTimeout(() => analyzePending(commitLastRef.current), ANALYZE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [analyzePending, commitLast, data, entries, listening, retryTick, selectedDay, workingText]);
+  }, [analyzePending, analyzeRows, commitLast, data, entries, listening, pendingRows, retryTick, selectedDay, workingText]);
 
   // A line edited in place keeps its entry until typing settles.
   useEffect(() => {
