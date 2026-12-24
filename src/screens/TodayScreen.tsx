@@ -200,7 +200,8 @@ export function TodayScreen({
   const lastPrefillRef = useRef("");
   const lastDictationSignalRef = useRef(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const lastDaySwipeAtRef = useRef(0);
+  // One touch reaches performDaySwipe twice, through onTouchEnd and the pan responder.
+  const touchSwipedRef = useRef(false);
   const skipNextBlurSaveRef = useRef(false);
   const dockBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const acceptingSpeechRef = useRef(false);
@@ -818,9 +819,8 @@ export function TodayScreen({
   const performDaySwipe = useCallback(
     (dx: number, dy: number) => {
       if (!isDaySwipeGesture({ dx, dy })) return false;
-      const now = Date.now();
-      if (now - lastDaySwipeAtRef.current < 300) return true;
-      lastDaySwipeAtRef.current = now;
+      if (touchSwipedRef.current) return true;
+      touchSwipedRef.current = true;
       leaveDay();
       // Only a real blur consumes this flag; blurring an unfocused input fires no blur event.
       skipNextBlurSaveRef.current = inputRef.current?.isFocused() === true;
@@ -835,6 +835,7 @@ export function TodayScreen({
   );
 
   const rememberTouchStart = (event: GestureResponderEvent) => {
+    touchSwipedRef.current = false;
     const touch = event.nativeEvent.touches?.[0] ?? event.nativeEvent.changedTouches?.[0];
     if (!touch) return;
     touchStartRef.current = { x: touch.pageX, y: touch.pageY };
