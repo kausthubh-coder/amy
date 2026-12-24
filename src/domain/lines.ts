@@ -165,19 +165,53 @@ export function parseInlineCalories(line: string): { title: string; calories: nu
 
 /**
  * The note after Undo of a removal. Untouched since the removal, the old text comes back exactly;
- * typed since, the removed lines are appended so nothing typed is lost. Entries that belong to
- * another day are returned as `elsewhere`: they go back to their own day, never into this note.
+ * typed or logged since, the removed lines are appended so nothing newer is lost, unless a line with
+ * that text came back by itself. Then the old food returns to it, and one logged for it since the
+ * removal is returned in `replaced`. Entries that belong to another day are returned as `elsewhere`:
+ * they go back to their own day, never into this note.
  */
-export function undoRemovedLines(day: string, current: string, textBefore: string, textAfter: string, removed: FoodEntry[]) {
+export function undoRemovedLines(day: string, current: string, textBefore: string, textAfter: string, removed: FoodEntry[], entries: FoodEntry[] = [], removedAt = Infinity) {
   const here = removed.filter((entry) => entry.day === day);
   const elsewhere = removed.filter((entry) => entry.day !== day);
-  if (!here.length) return { here, elsewhere, next: null };
-  const lines = here.map((entry) => (entry.rawInput?.trim() || entry.title).replace(/[\r\n]+/g, " "));
-  const next = current === textAfter ? textBefore : [current.trimEnd(), ...lines].filter(Boolean).join("\n");
-  return { here, elsewhere, next };
+  const replaced: FoodEntry[] = [];
+  if (!here.length) return { here, elsewhere, replaced, next: null };
+  const alreadyOrphaned = new Set(entriesWithoutLines(current, entries).map((entry) => entry.id));
+  const losesNewerFood = entriesWithoutLines(textBefore, [...here, ...entries]).some((entry) => !alreadyOrphaned.has(entry.id));
+  if (current === textAfter && !losesNewerFood) return { here, elsewhere, replaced, next: textBefore };
+  const cameBack = buildLineRows(current, entries, {}).filter((row) => row.norm && (!row.entry || Date.parse(row.entry.createdAt) > removedAt));
+  const missing = here.filter((entry) => {
+    const index = cameBack.findIndex((row) => row.norm === entryLineNorm(entry));
+    if (index === -1) return true;
+    const [row] = cameBack.splice(index, 1);
+    if (row?.entry) replaced.push(row.entry);
+    return false;
+  });
+  const lines = missing.map((entry) => (entry.rawInput?.trim() || entry.title).replace(/[\r\n]+/g, " "));
+  return { here, elsewhere, replaced, next: [current.trimEnd(), ...lines].filter(Boolean).join("\n") };
 }
 
 /** External text (deep links, widgets) must never auto-complete a line: collapse it to one line. */
 export function sanitizePrefill(text: string | undefined | null) {
   return (text ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+/**
+ * The height a note line really rendered at, for the calories beside it. Not rounded and not raised to
+ * a minimum: every row adds its error to all the rows below it.
+ */
+export function renderedRowHeight(lines: Array<{ height: number }>, lineHeight: number) {
+  const measured = lines.reduce((sum, line) => sum + (Number.isFinite(line.height) ? line.height : 0), 0);
+  return measured || Math.max(1, lines.length) * lineHeight;
+}
+
+/** The note as the editor shows it: an empty last line, so the next food never joins the one before it. */
+export function withFreshLine(text: string) {
+  return text.trim() ? `${text.trimEnd()}\n` : text;
+}
+
+/** The note without the last line, when that line is still exactly the text a link filled in. */
+export function withoutUnsentLine(text: string, unsent: string) {
+  if (!unsent) return text;
+  const lines = splitLogLines(text);
+  return lines[lines.length - 1] === unsent ? lines.slice(0, -1).join("\n") : text;
 }

@@ -31,7 +31,8 @@ import { shouldUseWebSearch } from "../agent/prompt";
 import { InteractivePressable } from "../components/InteractivePressable";
 import { MacroRing, ProgressBar } from "../components/NutritionBits";
 import { ToastViewport, useToast } from "../components/Toast";
-import { buildLineRows, entriesWithoutLines, isLoggableLine, LineRow as GenericLineRow, sanitizePrefill, singleLineEdit, undoRemovedLines } from "../domain/lines";
+import { buildLineRows, entriesWithoutLines, isLoggableLine, LineRow as GenericLineRow, renderedRowHeight, sanitizePrefill, undoRemovedLines, withFreshLine, withoutUnsentLine } from "../domain/lines";
+import { applyNoteChange, judgeLineEdit, LineEdits, noLineEdits, withOriginalLine } from "../domain/noteEdits";
 import { totalsForDay } from "../domain/nutrition";
 import { createId } from "../domain/seed";
 import { currentStreakDays } from "../domain/streaks";
@@ -89,12 +90,6 @@ function animateLayout() {
 
 function isDaySwipeGesture(gesture: { dx: number; dy: number }) {
   return Math.abs(gesture.dx) > 24 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.1;
-}
-
-// The heights the text really rendered at, so the rail follows the system font size.
-function measuredLineHeight(lines: TextLayoutEventData["lines"], lineHeight: number) {
-  const measured = lines.reduce((sum, line) => sum + (Number.isFinite(line.height) ? line.height : 0), 0);
-  return Math.max(lineHeight, Math.ceil(measured || (lines.length || 1) * lineHeight));
 }
 
 function announce(message: string) {
@@ -196,6 +191,7 @@ export function TodayScreen({
   const [manualLine, setManualLine] = useState<{ key: string; text: string } | null>(null);
   const [calorieOverlayVisible, setCalorieOverlayVisible] = useState(false);
   const [lineHeights, setLineHeights] = useState<Record<string, number>>({});
+  const [sampleLineHeight, setSampleLineHeight] = useState<number | null>(null);
   // Scroll offset lives in an Animated value: the rail follows the note without re-rendering the screen.
   const noteScrollY = useRef(new Animated.Value(0)).current;
   const inputRef = useRef<TextInput>(null);
@@ -204,7 +200,8 @@ export function TodayScreen({
   const lastPrefillRef = useRef("");
   const lastDictationSignalRef = useRef(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const lastDaySwipeAtRef = useRef(0);
+  // One touch reaches performDaySwipe twice, through onTouchEnd and the pan responder.
+  const touchSwipedRef = useRef(false);
   const skipNextBlurSaveRef = useRef(false);
   const dockBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const acceptingSpeechRef = useRef(false);
@@ -216,8 +213,11 @@ export function TodayScreen({
   const entriesRef = useRef<FoodEntry[]>([]);
   const statusRef = useRef<Record<string, LineStatus>>({});
   const lineRunRef = useRef<Record<string, number>>({});
-  const pendingReestimateRef = useRef(new Map<string, number>());
+  const lineEditsRef = useRef<LineEdits>(noLineEdits());
+  const removalRef = useRef<{ removed: FoodEntry[]; undoText: string; text: string; at: number } | null>(null);
   const externalNoteRef = useRef("");
+  // The line a link filled in, until the person edits it or presses Enter. It is neither logged nor saved.
+  const unsentPrefillRef = useRef("");
   const dataRef = useRef(data);
   const insets = useSafeAreaInsets();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -242,27 +242,49 @@ export function TodayScreen({
   const dockBottom = keyboardDockOffset || Math.max(insets.bottom + 10, 18);
   const dockReserve = dockBottom + 92;
   // The note text scales with the system font; the rail's row pitch and hit boxes scale with it.
-  const noteLineHeight = Math.round(NOTE_LINE_HEIGHT * fontScale);
+  // Android 14 and later enlarge big text less than fontScale says, so a rendered line decides.
+  const noteLineHeight = sampleLineHeight ?? NOTE_LINE_HEIGHT * fontScale;
   const railWidth = Math.round(LINE_RAIL_WIDTH * Math.min(fontScale, 1.3));
   const calorieHitHeight = Math.max(CALORIE_HIT_TARGET, noteLineHeight);
   const calorieHitStyle = { top: -(calorieHitHeight - noteLineHeight) / 2, height: calorieHitHeight };
   const measuredTextWidth = Math.max(80, windowWidth - 36 - railWidth - NOTE_ROW_GAP);
 
-  workingTextRef.current = workingText;
   commitLastRef.current = commitLast;
   selectedDayRef.current = selectedDay;
   entriesRef.current = entries;
   statusRef.current = lineStatuses;
   dataRef.current = data;
 
+  // Every text change goes through here. Android can deliver several keystrokes before React renders,
+  // and each one has to be compared with the text right before it, not with the last rendered text.
+  const applyText = useCallback((text: string) => {
+    workingTextRef.current = text;
+    setWorkingText(text);
+  }, []);
+
+  // Same for entries: one logged between two renders must be visible to the next keystroke.
+  const logEntry = useCallback(
+    (draft: FoodDraft, rawInput: string) => {
+      const entry = addEntryFromDraft(draft, rawInput, { appendNoteLine: false });
+      if (entry.day === selectedDayRef.current) entriesRef.current = [entry, ...entriesRef.current];
+    },
+    [addEntryFromDraft]
+  );
+
   const persistNote = useCallback(
     (day: string, text: string) => {
-      const trimmed = text.trimEnd();
-      updateDayNote(day, trimmed);
-      externalNoteRef.current = trimmed;
+      const saved = withoutUnsentLine(text, unsentPrefillRef.current).trimEnd();
+      updateDayNote(day, saved);
+      externalNoteRef.current = saved;
     },
     [updateDayNote]
   );
+
+  // Leaving the editor finishes the line being typed. Text that came from a link still waits for Enter.
+  const commitTypedLine = useCallback(() => {
+    const text = workingTextRef.current;
+    if (text.trim() && withoutUnsentLine(text, unsentPrefillRef.current) === text) setCommitLast(true);
+  }, []);
 
   // Day change: load that day's note. Entries that somehow lost their line get one back, so
   // nothing can count toward the total while being invisible in the log.
@@ -272,22 +294,22 @@ export function TodayScreen({
     const previousDay = previousDayRef.current;
     previousDayRef.current = selectedDay;
     if (previousDay && previousDay !== selectedDay && workingTextRef.current.trimEnd() !== externalNoteRef.current) {
-      updateDayNote(previousDay, workingTextRef.current.trimEnd());
+      updateDayNote(previousDay, withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current).trimEnd());
     }
+    unsentPrefillRef.current = "";
     const dayEntries = dataRef.current?.entries.filter((entry) => entry.day === selectedDay) ?? [];
     const orphans = entriesWithoutLines(note, dayEntries);
     const repaired = orphans.length ? [note.trimEnd(), ...orphans.map((entry) => (entry.rawInput ?? entry.title).replace(/[\r\n]+/g, " "))].filter(Boolean).join("\n") : note;
     externalNoteRef.current = repaired;
     if (repaired !== note) updateDayNote(selectedDay, repaired);
-    setWorkingText(repaired);
+    applyText(withFreshLine(repaired));
     setCommitLast(Boolean(repaired.trim()));
     setLineStatuses({});
-    setLineHeights({});
     noteScrollY.setValue(0);
     setEditingEntryId(null);
     setManualLine(null);
     setCalorieOverlayVisible(false);
-    pendingReestimateRef.current.clear();
+    lineEditsRef.current = noLineEdits();
     errorCountRef.current = {};
     // `generation` changes when an import or a reset replaces the diary underneath the editor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -299,9 +321,12 @@ export function TodayScreen({
     const previousExternalNote = externalNoteRef.current;
     if (note === workingTextRef.current) return;
 
+    // An unsent link line stays last, so an appended meal does not finish it.
+    const sent = withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current);
+    const unsent = sent === workingTextRef.current ? "" : unsentPrefillRef.current;
     let nextText = note;
     if (inputFocused || listening) {
-      const current = workingTextRef.current.trimEnd();
+      const current = sent.trimEnd();
       const previous = previousExternalNote.trimEnd();
       const appended = previous && note.startsWith(`${previous}\n`) ? note.slice(previous.length + 1).trimEnd() : !previous ? note.trimEnd() : "";
       if (!appended) return;
@@ -309,11 +334,11 @@ export function TodayScreen({
     }
 
     externalNoteRef.current = nextText;
-    if (nextText === workingTextRef.current) return;
+    if (nextText === workingTextRef.current.trimEnd()) return;
     animateLayout();
-    setWorkingText(nextText);
-    setCommitLast(true);
-  }, [inputFocused, listening, note]);
+    applyText(unsent ? `${nextText}\n${unsent}` : withFreshLine(nextText));
+    setCommitLast(!unsent);
+  }, [applyText, inputFocused, listening, note]);
 
   useEffect(() => {
     const activeKeys = new Set(buildLineRows(workingText, entriesRef.current, {}).map((row) => row.key));
@@ -327,7 +352,7 @@ export function TodayScreen({
 
   const rememberLineHeight = useCallback(
     (key: string, event: NativeSyntheticEvent<TextLayoutEventData>) => {
-      const nextHeight = measuredLineHeight(event.nativeEvent.lines, noteLineHeight);
+      const nextHeight = renderedRowHeight(event.nativeEvent.lines, noteLineHeight);
       setLineHeights((current) => (current[key] === nextHeight ? current : { ...current, [key]: nextHeight }));
     },
     [noteLineHeight]
@@ -346,10 +371,10 @@ export function TodayScreen({
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") return;
       persistNote(selectedDayRef.current, workingTextRef.current);
-      if (workingTextRef.current.trim()) setCommitLast(true);
+      commitTypedLine();
     });
     return () => subscription.remove();
-  }, [persistNote]);
+  }, [commitTypedLine, persistNote]);
 
   const setStatus = useCallback((key: string, status: LineStatus | null) => {
     animateLayout();
@@ -422,19 +447,31 @@ export function TodayScreen({
       const current = dataRef.current;
       if (!current || !rows.length) return;
       const day = selectedDayRef.current;
-      const stillWanted = (row: LineRow, runId: number) =>
-        lineRunRef.current[row.key] === runId &&
-        selectedDayRef.current === day &&
-        buildLineRows(workingTextRef.current, entriesRef.current, {}, commitLastRef.current).some((latest) => latest.key === row.key && latest.completed && !latest.entry);
+      const onThisDay = () => selectedDayRef.current === day;
+      const currentRun = (row: LineRow, runId: number) => lineRunRef.current[`${day} ${row.key}`] === runId;
+      // The line may have moved, or the person may be looking at another day by the time the reply
+      // comes. It is still logged where it was typed, as long as that day has the line without a food.
+      const stillWanted = (row: LineRow) => {
+        const rows = onThisDay()
+          ? buildLineRows(workingTextRef.current, entriesRef.current, {}, commitLastRef.current)
+          : buildLineRows(
+              dataRef.current?.dayNotes.find((item) => item.day === day)?.text ?? "",
+              dataRef.current?.entries.filter((entry) => entry.day === day) ?? [],
+              {},
+              true
+            );
+        return rows.some((latest) => latest.norm === row.norm && latest.completed && !latest.entry);
+      };
 
       const remote: Array<{ row: LineRow; runId: number }> = [];
       rows.forEach((row) => {
-        const runId = (lineRunRef.current[row.key] ?? 0) + 1;
-        lineRunRef.current[row.key] = runId;
+        const runKey = `${day} ${row.key}`;
+        const runId = (lineRunRef.current[runKey] ?? 0) + 1;
+        lineRunRef.current[runKey] = runId;
         const text = row.text.trim();
         const local = findLocalMatch(text, current.corrections, current.savedMeals);
         if (local) {
-          addEntryFromDraft(draftFromParts(local, text, day, local.source, { confidence: local.confidence, sourceLabel: local.sourceLabel }), text, { appendNoteLine: false });
+          logEntry(draftFromParts(local, text, day, local.source, { confidence: local.confidence, sourceLabel: local.sourceLabel }), text);
           announce(`${text}: ${local.macros.calories.toLocaleString()} calories`);
           void feedback("log");
           return;
@@ -459,8 +496,12 @@ export function TodayScreen({
           );
           let logged = 0;
           chunk.forEach(({ row, runId }, index) => {
-            if (!stillWanted(row, runId)) return;
+            if (!currentRun(row, runId)) return;
             const result = results[index];
+            if (!stillWanted(row) || (!onThisDay() && result?.status !== "ok")) {
+              if (onThisDay()) setStatus(row.key, null);
+              return;
+            }
             const text = row.text.trim();
             if (!result || result.status === "error") {
               failLine(row, runId, result?.error.message ?? "No estimate came back for this line.", false);
@@ -470,11 +511,7 @@ export function TodayScreen({
               announce(`${text}: not logged. ${result.note ?? "Amy does not think this is food."}`);
             } else {
               const { draft } = result;
-              addEntryFromDraft(
-                draftFromParts(draft, text, day, "ai_text", { confidence: draft.confidence, sourceLabel: draft.sourceLabel, assumptions: draft.assumptions }),
-                text,
-                { appendNoteLine: false }
-              );
+              logEntry(draftFromParts(draft, text, day, "ai_text", { confidence: draft.confidence, sourceLabel: draft.sourceLabel, assumptions: draft.assumptions }), text);
               delete errorCountRef.current[row.key];
               setStatus(row.key, null);
               announce(`${text}: ${draft.macros.calories.toLocaleString()} calories`);
@@ -486,8 +523,10 @@ export function TodayScreen({
         } catch (error) {
           const agentError = error instanceof AgentError ? error : new AgentError("network", error instanceof Error ? error.message : "The estimate failed.");
           const manualNow = needsSettings(agentError);
+          // These lines are tried again when the person comes back to their day.
+          if (!onThisDay()) return;
           chunk.forEach(({ row, runId }) => {
-            if (lineRunRef.current[row.key] === runId) failLine(row, runId, agentError.message, manualNow);
+            if (currentRun(row, runId)) failLine(row, runId, agentError.message, manualNow);
           });
           reportAgentError(agentError);
           if (agentError.fatal) {
@@ -497,7 +536,7 @@ export function TodayScreen({
         }
       }
     },
-    [addEntryFromDraft, agentContext, failLine, reportAgentError, setStatus, showToast]
+    [agentContext, failLine, logEntry, reportAgentError, setStatus, showToast]
   );
 
   const reestimateEntry = useCallback(
@@ -512,9 +551,16 @@ export function TodayScreen({
         return;
       }
       const key = row?.key ?? "";
-      const runId = (lineRunRef.current[key] ?? 0) + 1;
+      const runKey = `${entry.day} ${key}`;
+      const finished = () => {
+        if (key && selectedDayRef.current === entry.day) setStatus(key, null);
+      };
+      // The line already reads differently, so a refresh that failed must say the calories are old.
+      const reportStale = (reason: string) =>
+        showToast({ kind: "error", message: `"${text}" still shows ${entry.macros.calories.toLocaleString()} cal from before your edit. ${reason}`, actionLabel: "Retry", onAction: () => void reestimateRef.current(entry) });
+      const runId = (lineRunRef.current[runKey] ?? 0) + 1;
       if (key) {
-        lineRunRef.current[key] = runId;
+        lineRunRef.current[runKey] = runId;
         setStatus(key, { phase: shouldUseWebSearch(text) ? "searching" : "estimating", runId });
       }
       try {
@@ -524,11 +570,11 @@ export function TodayScreen({
           { apiKey: current.settings.openRouterKey, model: current.settings.openRouterModel, bias: current.settings.calorieBias },
           context
         );
-        if (key) setStatus(key, null);
-        const latest = entriesRef.current.find((item) => item.id === entry.id);
+        finished();
+        const latest = dataRef.current?.entries.find((item) => item.id === entry.id);
         if (!latest) return;
         // A newer run for this line, or numbers the user confirmed meanwhile, win over this reply.
-        if (key && lineRunRef.current[key] !== runId) return;
+        if (key && lineRunRef.current[runKey] !== runId) return;
         if (!options.manual && (latest.userEdited || latest.source !== "ai_text")) return;
         if (result?.status === "ok") {
           const { draft } = result;
@@ -549,42 +595,115 @@ export function TodayScreen({
           if (options.manual) showToast({ kind: "success", message: `Re-estimated: ${draft.macros.calories.toLocaleString()} cal` });
         } else if (options.manual) {
           showToast({ kind: "error", message: result?.status === "error" ? result.error.message : "Amy does not think this line is food." });
+        } else {
+          reportStale(result?.status === "error" ? result.error.message : "Amy does not think this line is food.");
         }
       } catch (error) {
-        if (key) setStatus(key, null);
+        finished();
         const agentError = error instanceof AgentError ? error : new AgentError("network", "The estimate failed.");
         if (options.manual) reportAgentError(agentError);
+        else reportStale(agentError.message);
       }
     },
     [agentContext, forgetFood, openModal, reportAgentError, setStatus, showToast, updateEntry]
   );
+  const reestimateRef = useRef(reestimateEntry);
+  reestimateRef.current = reestimateEntry;
+
+  // Undo puts the old text back only if nothing changed since; otherwise the lines are appended to
+  // what is there now, so newer typing survives. Entries from another day go back to that day's note.
+  const undoRemoval = useCallback(
+    (removed: FoodEntry[], textBefore: string, textAfter: string, removedAt: number) => {
+      const { here, elsewhere, replaced, next } = undoRemovedLines(selectedDayRef.current, workingTextRef.current, textBefore, textAfter, removed, entriesRef.current, removedAt);
+      elsewhere.forEach((entry) => restoreEntry(entry));
+      if (next === null) return;
+      replaced.forEach((entry) => deleteEntry(entry.id));
+      here.forEach((entry) => restoreEntry(entry, next.trimEnd()));
+      entriesRef.current = [...here, ...entriesRef.current.filter((entry) => !replaced.includes(entry))];
+      externalNoteRef.current = next.trimEnd();
+      animateLayout();
+      applyText(next);
+      setCommitLast(true);
+    },
+    [applyText, deleteEntry, restoreEntry]
+  );
+
+  // Once an edited line is finished, its numbers follow what it now says.
+  const settleLineEdits = useCallback(
+    (leaving = false) => {
+      const { originals } = lineEditsRef.current;
+      if (!originals.size) return;
+      const text = workingTextRef.current;
+      const rows = buildLineRows(text, entriesRef.current, {}, leaving || commitLastRef.current);
+      Array.from(originals.values()).forEach((original) => {
+        const row = rows.find((item) => item.entry?.id === original.id);
+        if (row && !row.completed) return;
+        originals.delete(original.id);
+        if (!row?.entry) return;
+        const match = findLocalMatch(row.text, dataRef.current?.corrections ?? [], dataRef.current?.savedMeals ?? []);
+        const verdict = judgeLineEdit(original, row.text, match);
+        if (verdict === "known" && match) {
+          const { kind: _kind, ...food } = match;
+          const patch = { ...food, portion: food.portion, items: food.items, assumptions: undefined, userEdited: undefined };
+          updateEntry(original.id, patch);
+          entriesRef.current = entriesRef.current.map((entry) => (entry.id === original.id ? { ...entry, ...patch } : entry));
+        } else if (verdict === "reestimate") {
+          void reestimateEntry(row.entry);
+        } else if (verdict === "replace") {
+          const undoText = withOriginalLine(text, entriesRef.current, original);
+          const removedAt = Date.now();
+          deleteEntry(original.id);
+          entriesRef.current = entriesRef.current.filter((entry) => entry.id !== original.id);
+          showToast({
+            kind: "info",
+            message: `Removed ${original.title} (${original.macros.calories.toLocaleString()} cal). The line is a new food now.`,
+            actionLabel: "Undo",
+            onAction: () => undoRemoval([original], undoText, text, removedAt)
+          });
+        }
+      });
+    },
+    [deleteEntry, reestimateEntry, showToast, undoRemoval, updateEntry]
+  );
+
+  const analyzePending = useCallback(
+    (finishLast: boolean) => {
+      const rows = buildLineRows(workingTextRef.current, entriesRef.current, statusRef.current, finishLast);
+      const pending = rows.filter((row) => row.completed && !row.entry && !row.status && isLoggableLine(row.text) && !notFoodLines.has(row.norm));
+      if (pending.length) void analyzeRows(pending);
+    },
+    [analyzeRows]
+  );
+
+  // Before another day is shown: save the note and finish its lines, so none stays unlogged or stale there.
+  const leaveDay = useCallback(() => {
+    persistNote(selectedDayRef.current, workingTextRef.current);
+    settleLineEdits(true);
+    analyzePending(withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current) === workingTextRef.current);
+  }, [analyzePending, persistNote, settleLineEdits]);
 
   // Estimate completed lines that have no entry yet. Everything pending goes out as one batch.
   // Nothing is estimated while dictation is still producing interim text.
   useEffect(() => {
     if (!data || listening) return;
-    const timer = setTimeout(() => {
-      const rows = buildLineRows(workingTextRef.current, entriesRef.current, statusRef.current, commitLastRef.current);
-      const pending = rows.filter((row) => row.completed && !row.entry && !row.status && isLoggableLine(row.text) && !notFoodLines.has(row.norm));
-      if (pending.length) void analyzeRows(pending);
-    }, ANALYZE_DEBOUNCE_MS);
+    const timer = setTimeout(() => analyzePending(commitLastRef.current), ANALYZE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [analyzeRows, commitLast, data, entries, listening, retryTick, selectedDay, workingText]);
+  }, [analyzePending, commitLast, data, entries, listening, retryTick, selectedDay, workingText]);
 
-  // A line edited in place keeps its entry; once typing settles, AI-made entries refresh themselves.
+  // A line edited in place keeps its entry until typing settles.
   useEffect(() => {
-    if (!pendingReestimateRef.current.size) return;
-    const timer = setTimeout(() => {
-      const ids = Array.from(pendingReestimateRef.current.keys());
-      pendingReestimateRef.current.clear();
-      const rows = buildLineRows(workingTextRef.current, entriesRef.current, {}, commitLastRef.current);
-      ids.forEach((id) => {
-        const row = rows.find((item) => item.entry?.id === id);
-        if (row?.entry && row.completed) void reestimateEntry(row.entry);
-      });
-    }, REESTIMATE_SETTLE_MS);
+    if (!lineEditsRef.current.originals.size) return;
+    const timer = setTimeout(() => settleLineEdits(), REESTIMATE_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [commitLast, reestimateEntry, workingText]);
+  }, [commitLast, settleLineEdits, workingText]);
+
+  // An edit left behind in the background is settled at once: Android may never bring Amy back.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "background") settleLineEdits(true);
+    });
+    return () => subscription.remove();
+  }, [settleLineEdits]);
 
   // Adding a key later turns the "+ cal" placeholders back into estimates.
   useEffect(() => {
@@ -606,13 +725,15 @@ export function TodayScreen({
     const key = `${focusSignal}:${clean}`;
     if (lastPrefillRef.current === key) return;
     lastPrefillRef.current = key;
-    // Prefilled text is never auto-submitted: it lands on the last line and waits for Enter.
-    const next = workingTextRef.current.trim() ? `${workingTextRef.current.trimEnd()}\n${clean}` : clean;
+    // Prefilled text is never auto-submitted: it lands on the last line and waits for Enter. A second
+    // link replaces the first one's unsent line, because a line that is no longer last counts as finished.
+    const current = withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current);
+    unsentPrefillRef.current = clean;
     animateLayout();
-    setWorkingText(next);
+    applyText(current.trim() ? `${current.trimEnd()}\n${clean}` : clean);
     setCommitLast(false);
     inputRef.current?.focus();
-  }, [focusSignal, prefillText]);
+  }, [applyText, focusSignal, prefillText]);
 
   const abortDictation = useCallback(() => {
     dictationRequestedRef.current = false;
@@ -684,7 +805,8 @@ export function TodayScreen({
     const base = speechBaseTextRef.current;
     const nextText = base ? `${base}\n${transcript}` : transcript;
     animateLayout();
-    setWorkingText(nextText);
+    unsentPrefillRef.current = "";
+    applyText(nextText);
     // Interim transcripts are not finished lines; only the final one may be logged.
     setCommitLast(Boolean(event.isFinal));
     if (event.isFinal) {
@@ -697,10 +819,9 @@ export function TodayScreen({
   const performDaySwipe = useCallback(
     (dx: number, dy: number) => {
       if (!isDaySwipeGesture({ dx, dy })) return false;
-      const now = Date.now();
-      if (now - lastDaySwipeAtRef.current < 300) return true;
-      lastDaySwipeAtRef.current = now;
-      persistNote(selectedDay, workingTextRef.current);
+      if (touchSwipedRef.current) return true;
+      touchSwipedRef.current = true;
+      leaveDay();
       // Only a real blur consumes this flag; blurring an unfocused input fires no blur event.
       skipNextBlurSaveRef.current = inputRef.current?.isFocused() === true;
       Keyboard.dismiss();
@@ -710,10 +831,11 @@ export function TodayScreen({
       shiftDay(dx < 0 ? 1 : -1);
       return true;
     },
-    [persistNote, selectedDay, shiftDay]
+    [leaveDay, shiftDay]
   );
 
   const rememberTouchStart = (event: GestureResponderEvent) => {
+    touchSwipedRef.current = false;
     const touch = event.nativeEvent.touches?.[0] ?? event.nativeEvent.changedTouches?.[0];
     if (!touch) return;
     touchStartRef.current = { x: touch.pageX, y: touch.pageY };
@@ -745,7 +867,7 @@ export function TodayScreen({
     const recognitionState = await ExpoSpeechRecognitionModule.getStateAsync().catch(() => "inactive");
     if (listening || acceptingSpeechRef.current || recognitionState === "starting" || recognitionState === "recognizing" || recognitionState === "stopping") {
       persistNote(selectedDay, workingTextRef.current);
-      if (workingTextRef.current.trim()) setCommitLast(true);
+      commitTypedLine();
       abortDictation();
       return;
     }
@@ -779,7 +901,7 @@ export function TodayScreen({
       setListening(false);
       showToast({ kind: "error", message: "Dictation could not start on this device." });
     }
-  }, [abortDictation, listening, persistNote, selectedDay, showToast]);
+  }, [abortDictation, commitTypedLine, listening, persistNote, selectedDay, showToast]);
 
   useEffect(() => {
     if (!dictationSignal || lastDictationSignalRef.current === dictationSignal) return;
@@ -791,59 +913,36 @@ export function TodayScreen({
     return () => clearTimeout(timer);
   }, [dictationSignal, toggleDictation]);
 
-  // Undo puts the old text back only if nothing changed since; otherwise the lines are appended to
-  // what is there now, so newer typing survives. Entries from another day go back to that day's note.
-  const undoRemoval = (removed: FoodEntry[], textBefore: string, textAfter: string) => {
-    const { here, elsewhere, next } = undoRemovedLines(selectedDayRef.current, workingTextRef.current, textBefore, textAfter, removed);
-    elsewhere.forEach((entry) => restoreEntry(entry));
-    if (next === null) return;
-    here.forEach((entry) => restoreEntry(entry, next.trimEnd()));
-    externalNoteRef.current = next.trimEnd();
-    animateLayout();
-    setWorkingText(next);
-    setCommitLast(true);
-  };
-
   const handleTextChange = (value: string) => {
     const previous = workingTextRef.current;
+    const change = applyNoteChange(previous, value, entriesRef.current, lineEditsRef.current);
+    entriesRef.current = change.entries;
+    lineEditsRef.current = change.edits;
+    change.patches.forEach(({ id, patch }) => updateEntry(id, patch));
+    change.removed.forEach((entry) => deleteEntry(entry.id));
 
-    // Fixing a typo keeps the logged entry (and any numbers the user corrected) attached to the line.
-    const edit = singleLineEdit(previous, value);
-    if (edit) {
-      const entry = buildLineRows(previous, entriesRef.current, {})[edit.index]?.entry;
-      if (entry) {
-        const rawInput = edit.after.trim();
-        // Calories typed inline ("latte 190 cal") follow the edit at once; AI numbers refresh once typing settles.
-        const inline = findLocalMatch(rawInput, [], []);
-        const patch: Partial<FoodEntry> =
-          inline?.kind === "inline"
-            ? { rawInput, title: inline.title, macros: inline.macros, source: "manual", sourceLabel: inline.sourceLabel, confidence: 1, portion: undefined, items: undefined }
-            : { rawInput };
-        updateEntry(entry.id, patch);
-        entriesRef.current = entriesRef.current.map((item) => (item.id === entry.id ? { ...item, ...patch } : item));
-        if (!inline && !entry.userEdited && entry.source === "ai_text") pendingReestimateRef.current.set(entry.id, Date.now());
-      }
-    }
-
-    // Only entries that had a line a moment ago and lost it are removed, and that is undoable.
-    const alreadyOrphaned = new Set(entriesWithoutLines(previous, entriesRef.current).map((entry) => entry.id));
-    const removed = entriesWithoutLines(value, entriesRef.current).filter((entry) => !alreadyOrphaned.has(entry.id));
-    if (removed.length) {
-      removed.forEach((entry) => {
-        pendingReestimateRef.current.delete(entry.id);
-        deleteEntry(entry.id);
-      });
-      entriesRef.current = entriesRef.current.filter((entry) => !removed.some((item) => item.id === entry.id));
-      const removedCalories = removed.reduce((sum, entry) => sum + entry.macros.calories, 0);
+    // Held Backspace takes several foods one after another; one Undo brings them all back.
+    const earlier = removalRef.current?.text === previous && value.length < previous.length && Date.now() - removalRef.current.at < 8000 ? removalRef.current : null;
+    if (earlier) earlier.text = value;
+    if (change.removed.length) {
+      const removal = {
+        removed: [...(earlier?.removed ?? []), ...change.removed],
+        undoText: earlier?.undoText ?? change.undoText,
+        text: value,
+        at: Date.now()
+      };
+      removalRef.current = removal;
+      const removedCalories = removal.removed.reduce((sum, entry) => sum + entry.macros.calories, 0);
       showToast({
         kind: "info",
-        message: removed.length === 1 ? `Removed ${removed[0]?.title ?? "food"} (${removedCalories.toLocaleString()} cal)` : `Removed ${removed.length} foods (${removedCalories.toLocaleString()} cal)`,
+        message: removal.removed.length === 1 ? `Removed ${removal.removed[0]?.title ?? "food"} (${removedCalories.toLocaleString()} cal)` : `Removed ${removal.removed.length} foods (${removedCalories.toLocaleString()} cal)`,
         actionLabel: "Undo",
-        onAction: () => undoRemoval(removed, previous, value)
+        onAction: () => undoRemoval(removal.removed, removal.undoText, removal.text, removal.at)
       });
     }
 
-    setWorkingText(value);
+    applyText(value);
+    unsentPrefillRef.current = "";
     setCommitLast(false);
     if (calorieOverlayVisible) setCalorieOverlayVisible(false);
   };
@@ -857,14 +956,14 @@ export function TodayScreen({
     else lines[index] = replacement.replace(/[\r\n]+/g, " ");
     const next = lines.join("\n");
     animateLayout();
-    setWorkingText(next);
+    applyText(next);
     persistNote(selectedDay, next);
     return next;
   };
 
   const saveEntry = (entry: FoodEntry, patch: Partial<FoodEntry>) => {
     // Numbers saved by hand are not replaced by a re-estimate that was queued by an earlier edit.
-    pendingReestimateRef.current.delete(entry.id);
+    lineEditsRef.current.originals.delete(entry.id);
     const titleChanged = typeof patch.title === "string" && patch.title.trim() && patch.title !== entry.title;
     const rawInput = titleChanged ? (patch.title ?? entry.title) : (entry.rawInput ?? entry.title);
     updateEntry(entry.id, titleChanged ? { ...patch, rawInput } : patch);
@@ -878,20 +977,22 @@ export function TodayScreen({
 
   const removeEntry = (entry: FoodEntry) => {
     const previousText = workingTextRef.current;
+    const removedAt = Date.now();
     deleteEntry(entry.id);
     const afterText = replaceLineForEntry(entry, null);
+    entriesRef.current = entriesRef.current.filter((item) => item.id !== entry.id);
     setEditingEntryId(null);
     showToast({
       kind: "info",
       message: `Removed ${entry.title}`,
       actionLabel: "Undo",
-      onAction: () => undoRemoval([entry], previousText, afterText)
+      onAction: () => undoRemoval([entry], previousText, afterText, removedAt)
     });
   };
 
   const createManualEntry = (line: string, fields: FoodFields) => {
     const text = line.trim();
-    addEntryFromDraft(draftFromParts(fields, text, selectedDay, "manual", { confidence: 1, sourceLabel: "Manual" }), text, { appendNoteLine: false });
+    logEntry(draftFromParts(fields, text, selectedDay, "manual", { confidence: 1, sourceLabel: "Manual" }), text);
     rememberFood(text, fields);
     if (manualLine) setStatus(manualLine.key, null);
     setManualLine(null);
@@ -936,7 +1037,7 @@ export function TodayScreen({
             { name: "decrement", label: "Previous day" }
           ]}
           onAccessibilityAction={(event) => {
-            persistNote(selectedDay, workingTextRef.current);
+            leaveDay();
             shiftDay(event.nativeEvent.actionName === "increment" ? 1 : -1);
           }}
           onPress={() => {
@@ -944,7 +1045,7 @@ export function TodayScreen({
               showToast({ kind: "info", message: "Swipe left or right to change days.", durationMs: 1800 });
               return;
             }
-            persistNote(selectedDay, workingTextRef.current);
+            leaveDay();
             goToToday();
           }}
           style={[styles.todayPill, compactChrome && styles.todayPillCompact, !onToday && styles.todayPillAway]}
@@ -996,8 +1097,7 @@ export function TodayScreen({
                 if (skipNextBlurSaveRef.current) skipNextBlurSaveRef.current = false;
                 else {
                   persistNote(selectedDay, workingTextRef.current);
-                  // Leaving the editor finishes the line being typed, so it is never silently unlogged.
-                  if (workingTextRef.current.trim()) setCommitLast(true);
+                  commitTypedLine();
                 }
                 if (dockBlurTimerRef.current) clearTimeout(dockBlurTimerRef.current);
                 dockBlurTimerRef.current = setTimeout(() => setInputFocused(false), 180);
@@ -1012,6 +1112,9 @@ export function TodayScreen({
             />
 
             <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.measureLayer}>
+              <Text onTextLayout={(event) => setSampleLineHeight(event.nativeEvent.lines[0]?.height || null)} style={styles.measureText}>
+                M
+              </Text>
               {lineRows.map((row) => (
                 <Text
                   key={`measure-${row.key}`}
@@ -1029,7 +1132,8 @@ export function TodayScreen({
               <Animated.View style={[styles.lineRail, { width: railWidth, transform: [{ translateY: Animated.multiply(noteScrollY, -1) }] }]}>
                 {lineRows.map((row) => {
                   const rowHeight = lineHeights[row.key] ?? noteLineHeight;
-                  const phase = row.status?.phase;
+                  // The verdict outlives the status, which is dropped when the line moves or the day changes.
+                  const phase = row.status?.phase ?? (row.completed && !row.entry && notFoodLines.has(row.norm) ? "not-food" : undefined);
                   let content: React.ReactNode = null;
 
                   if (phase === "estimating" || phase === "searching") {
@@ -1217,6 +1321,7 @@ export function TodayScreen({
         onCreate={createManualEntry}
         onDelete={removeEntry}
         onReestimate={(entry) => {
+          lineEditsRef.current.originals.delete(entry.id);
           setEditingEntryId(null);
           void reestimateEntry(entry, { manual: true });
         }}

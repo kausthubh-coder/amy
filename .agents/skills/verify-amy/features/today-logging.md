@@ -24,6 +24,7 @@ Open the app past onboarding. Today is the first screen. Tap the note and type.
 2. Replaces the note with `coffee` plus Enter. Expects the toast `Removed protein shake (160 cal)` with `button "Undo"` and the pill at 0.
 3. Clicks Undo. Expects the shake line and its 160 cal back, and the note text `protein shake 160 cal` / `coffee`.
 4. Reloads. Expects both lines and their calories again, `meta.months` listing the current month and the `@amy/v2/month/<month>` row in localStorage.
+5. Types `toast 90 cal` and Enter at the end of the reloaded note, without pressing Enter first. Expects a third line with 90 cal and the other two unchanged.
 
 Not scripted: the typo-versus-rewrite rule (unit tests in `tests/lines.test.ts` cover it) and the day swipe.
 

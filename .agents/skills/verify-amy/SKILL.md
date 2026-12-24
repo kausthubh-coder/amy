@@ -48,7 +48,7 @@ A change the journeys do not cover gets a new step in the matching journey (or a
 | Toast | the message as text, `role=button[name='Undo']`; a toast raised inside a sheet also renders at the root behind the backdrop, so scope it to the `[aria-modal="true"]` element |
 | Any sheet | `role=button[name='Close <title>']`; while open it is the `[aria-modal="true"]` element |
 
-Typing into the note with a trailing newline completes the line (`"coffee\n"`). Without an OpenRouter key every completed line shows `+ cal`; a line with inline calories (`latte 190 cal`) logs at once; a remembered food or a saved meal's exact name logs at once. Keep the key empty so nothing leaves the browser. After a sheet closes, wait until no `[aria-modal="true"]` element is left (about 300 ms) before typing into the note; keystrokes sent during the slide-out go to the sheet's focus trap and vanish. A line Amy appended itself (a saved meal, a barcode) ends without a newline, like any note, so press Enter before typing the next line or the two merge into one.
+Typing into the note with a trailing newline completes the line (`"coffee\n"`). Without an OpenRouter key every completed line shows `+ cal`; a line with inline calories (`latte 190 cal`) logs at once; a remembered food or a saved meal's exact name logs at once. Keep the key empty so nothing leaves the browser. After a sheet closes, wait until no `[aria-modal="true"]` element is left (about 300 ms) before typing into the note; keystrokes sent during the slide-out go to the sheet's focus trap and vanish. A reopened note, or one Amy appended a line to (a saved meal, a barcode), shows an empty last line, so typing at the end starts a new food. Storage keeps the note without it.
 
 ## Evidence
 
