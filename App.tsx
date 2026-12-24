@@ -79,6 +79,8 @@ function AppBody() {
 
   const openModal = useCallback((modal: AppModal, nextCaptureMode?: CaptureMode) => {
     if (nextCaptureMode) setCaptureMode(nextCaptureMode);
+    // A barcode from an earlier link must not be looked up again when the dock opens the sheet.
+    setPrefillBarcode("");
     setActiveModal(modal);
   }, []);
 
