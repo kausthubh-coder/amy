@@ -1,6 +1,6 @@
 import React, { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Platform, StyleSheet, Text, View } from "react-native";
-import { AlertTriangle, Check, Info } from "lucide-react-native";
+import { AlertTriangle, Check, Info } from "../icons";
 
 import { useReducedMotion } from "../hooks/useReducedMotion";
 import { feedback } from "../services/feedback";

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 
-import { Trash2 } from "lucide-react-native";
+import { Trash2 } from "../icons";
 
 import { InteractivePressable } from "../components/InteractivePressable";
 import { useToast } from "../components/Toast";
