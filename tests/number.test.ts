@@ -10,6 +10,8 @@ test("numbers typed with thousands separators or comma decimals read as people m
   assert.equal(parseUserNumber("12,5"), 12.5);
   assert.equal(parseUserNumber("12.5"), 12.5);
   assert.equal(parseUserNumber("0,5"), 0.5);
+  assert.equal(parseUserNumber("0.125"), 0.125);
+  assert.equal(parseUserNumber("0,125"), 0.125);
   assert.equal(parseUserNumber("1,200.5"), 1200.5);
   assert.equal(parseUserNumber(" 190 "), 190);
   assert.equal(parseUserNumber("abc"), undefined);
