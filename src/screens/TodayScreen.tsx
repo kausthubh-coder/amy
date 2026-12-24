@@ -612,18 +612,19 @@ export function TodayScreen({
   // Undo puts the old text back only if nothing changed since; otherwise the lines are appended to
   // what is there now, so newer typing survives. Entries from another day go back to that day's note.
   const undoRemoval = useCallback(
-    (removed: FoodEntry[], textBefore: string, textAfter: string) => {
-      const { here, elsewhere, next } = undoRemovedLines(selectedDayRef.current, workingTextRef.current, textBefore, textAfter, removed, entriesRef.current);
+    (removed: FoodEntry[], textBefore: string, textAfter: string, removedAt: number) => {
+      const { here, elsewhere, replaced, next } = undoRemovedLines(selectedDayRef.current, workingTextRef.current, textBefore, textAfter, removed, entriesRef.current, removedAt);
       elsewhere.forEach((entry) => restoreEntry(entry));
       if (next === null) return;
+      replaced.forEach((entry) => deleteEntry(entry.id));
       here.forEach((entry) => restoreEntry(entry, next.trimEnd()));
-      entriesRef.current = [...here, ...entriesRef.current];
+      entriesRef.current = [...here, ...entriesRef.current.filter((entry) => !replaced.includes(entry))];
       externalNoteRef.current = next.trimEnd();
       animateLayout();
       applyText(next);
       setCommitLast(true);
     },
-    [applyText, restoreEntry]
+    [applyText, deleteEntry, restoreEntry]
   );
 
   // Once an edited line is finished, its numbers follow what it now says.
@@ -649,13 +650,14 @@ export function TodayScreen({
           void reestimateEntry(row.entry);
         } else if (verdict === "replace") {
           const undoText = withOriginalLine(text, entriesRef.current, original);
+          const removedAt = Date.now();
           deleteEntry(original.id);
           entriesRef.current = entriesRef.current.filter((entry) => entry.id !== original.id);
           showToast({
             kind: "info",
             message: `Removed ${original.title} (${original.macros.calories.toLocaleString()} cal). The line is a new food now.`,
             actionLabel: "Undo",
-            onAction: () => undoRemoval([original], undoText, text)
+            onAction: () => undoRemoval([original], undoText, text, removedAt)
           });
         }
       });
@@ -934,7 +936,7 @@ export function TodayScreen({
         kind: "info",
         message: removal.removed.length === 1 ? `Removed ${removal.removed[0]?.title ?? "food"} (${removedCalories.toLocaleString()} cal)` : `Removed ${removal.removed.length} foods (${removedCalories.toLocaleString()} cal)`,
         actionLabel: "Undo",
-        onAction: () => undoRemoval(removal.removed, removal.undoText, removal.text)
+        onAction: () => undoRemoval(removal.removed, removal.undoText, removal.text, removal.at)
       });
     }
 
@@ -974,6 +976,7 @@ export function TodayScreen({
 
   const removeEntry = (entry: FoodEntry) => {
     const previousText = workingTextRef.current;
+    const removedAt = Date.now();
     deleteEntry(entry.id);
     const afterText = replaceLineForEntry(entry, null);
     entriesRef.current = entriesRef.current.filter((item) => item.id !== entry.id);
@@ -982,7 +985,7 @@ export function TodayScreen({
       kind: "info",
       message: `Removed ${entry.title}`,
       actionLabel: "Undo",
-      onAction: () => undoRemoval([entry], previousText, afterText)
+      onAction: () => undoRemoval([entry], previousText, afterText, removedAt)
     });
   };
 
