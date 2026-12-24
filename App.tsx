@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Linking, StatusBar, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { Barcode, Camera, Tags } from "lucide-react-native";
+import { Barcode, Camera, Tags } from "./src/icons";
 
+import { afterFrame, mark } from "./src/perf";
 import { ModalShell } from "./src/components/ModalShell";
 import { ErrorBoundary, RecoveryScreen } from "./src/components/RecoveryScreen";
 import { ToastProvider } from "./src/components/Toast";
@@ -79,6 +80,7 @@ function AppBody() {
 
   const openModal = useCallback((modal: AppModal, nextCaptureMode?: CaptureMode) => {
     if (nextCaptureMode) setCaptureMode(nextCaptureMode);
+    mark("openModal", String(modal));
     setActiveModal(modal);
   }, []);
 
@@ -101,6 +103,12 @@ function AppBody() {
     const subscription = Linking.addEventListener("url", (event) => handleUrl(event.url));
     return () => subscription.remove();
   }, [handleUrl]);
+
+  React.useEffect(() => {
+    if (!activeModal) return;
+    mark("modalCommitted", activeModal);
+    afterFrame("modalFrame");
+  }, [activeModal]);
 
   if (!ready) {
     return (

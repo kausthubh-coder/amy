@@ -1,6 +1,6 @@
 import React, { ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { X } from "lucide-react-native";
+import { X } from "../icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useReducedMotion } from "../hooks/useReducedMotion";

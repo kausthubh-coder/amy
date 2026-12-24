@@ -1,6 +1,7 @@
 import React, { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 
+import { mark } from "../perf";
 import { normalizeMealLine } from "../domain/lines";
 import { createId } from "../domain/seed";
 import { targetsFromCalories } from "../domain/nutrition";
@@ -146,6 +147,7 @@ export function LocalDataProvider({ children }: { children: ReactNode }) {
         dataRef.current = loaded;
         setData(loaded);
         setReady(true);
+        mark("setData");
       })
       .catch((error: unknown) => {
         if (!mounted) return;
@@ -187,7 +189,9 @@ export function LocalDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!data) return;
-    void syncAndroidWidgets(data);
+    mark("widgetStart");
+    void syncAndroidWidgets(data).then(() => mark("widgetDone"));
+    mark("widgetSyncReturned");
   }, [data, today]);
 
   const commit = useCallback((updater: (current: AmyLocalData) => AmyLocalData) => {
@@ -197,6 +201,7 @@ export function LocalDataProvider({ children }: { children: ReactNode }) {
     if (next === current) return;
     dataRef.current = next;
     setData(next);
+    mark("commit");
     void saveLocalData(next);
   }, []);
 

@@ -20,9 +20,10 @@ import {
   View
 } from "react-native";
 import type { KeyboardEvent, NativeSyntheticEvent, TextLayoutEventData } from "react-native";
-import { Barcode, Camera, Flame, Mic, Plus, Settings } from "lucide-react-native";
+import { Barcode, Camera, Flame, Mic, Plus, Settings } from "../icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { afterFrame, flushMarks, mark } from "../perf";
 import { AgentError } from "../agent/client";
 import { estimateTextLines } from "../agent/estimate";
 import { findLocalMatch, relevantKnownFoods } from "../agent/match";
@@ -181,11 +182,16 @@ export function TodayScreen({
   dictationSignal?: number;
   prefillText?: string;
 }) {
+  const firstRender = useRef(true);
+  if (firstRender.current) mark("todayRender");
+  firstRender.current = false;
   const { data, today, selectedDay, generation, saveError, shiftDay, goToToday, updateDayNote, addEntryFromDraft, updateEntry, deleteEntry, restoreEntry, rememberFood, forgetFood, addSavedMeal } =
     useAppData();
   const { showToast } = useToast();
-  const [workingText, setWorkingText] = useState("");
-  const [commitLast, setCommitLast] = useState(false);
+  // The first frame already holds the note, so opening the app draws the editor once, not twice.
+  const [openingNote] = useState(() => data?.dayNotes.find((item) => item.day === selectedDay)?.text ?? "");
+  const [workingText, setWorkingText] = useState(openingNote);
+  const [commitLast, setCommitLast] = useState(Boolean(openingNote.trim()));
   const [lineStatuses, setLineStatuses] = useState<Record<string, LineStatus>>({});
   const [retryTick, setRetryTick] = useState(0);
   const [listening, setListening] = useState(false);
@@ -210,14 +216,15 @@ export function TodayScreen({
   const acceptingSpeechRef = useRef(false);
   const dictationRequestedRef = useRef(false);
   const speechBaseTextRef = useRef("");
-  const workingTextRef = useRef("");
-  const commitLastRef = useRef(false);
+  const workingTextRef = useRef(openingNote);
+  const commitLastRef = useRef(commitLast);
   const selectedDayRef = useRef(selectedDay);
   const entriesRef = useRef<FoodEntry[]>([]);
   const statusRef = useRef<Record<string, LineStatus>>({});
   const lineRunRef = useRef<Record<string, number>>({});
   const pendingReestimateRef = useRef(new Map<string, number>());
-  const externalNoteRef = useRef("");
+  const externalNoteRef = useRef(openingNote);
+  const lineFinishedRef = useRef(false);
   const dataRef = useRef(data);
   const insets = useSafeAreaInsets();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -227,6 +234,10 @@ export function TodayScreen({
   const totals = useMemo(() => (data ? totalsForDay(data.entries, selectedDay) : { calories: 0, carbs: 0, protein: 0, fat: 0 }), [data, selectedDay]);
   const streakCount = useMemo(() => currentStreakDays(data?.entries ?? [], today), [data?.entries, today]);
   const lineRows = useMemo(() => buildLineRows(workingText, entries, lineStatuses, commitLast), [commitLast, entries, lineStatuses, workingText]);
+  useEffect(() => {
+    mark("entriesEffect", String(entries.length));
+    afterFrame("entriesShown");
+  }, [entries]);
   const editingEntry = useMemo(() => entries.find((entry) => entry.id === editingEntryId), [editingEntryId, entries]);
   const hasKey = Boolean(data?.settings.openRouterKey.trim());
   const compactChrome = windowWidth < 390;
@@ -281,14 +292,19 @@ export function TodayScreen({
     if (repaired !== note) updateDayNote(selectedDay, repaired);
     setWorkingText(repaired);
     setCommitLast(Boolean(repaired.trim()));
-    setLineStatuses({});
-    setLineHeights({});
+    // On the first run nothing is left over from another day, and line heights may already be measured.
+    if (previousDay) {
+      setLineStatuses({});
+      setLineHeights({});
+    }
     noteScrollY.setValue(0);
     setEditingEntryId(null);
     setManualLine(null);
     setCalorieOverlayVisible(false);
     pendingReestimateRef.current.clear();
     errorCountRef.current = {};
+    mark("dayEffect");
+    afterFrame("dayShown", flushMarks);
     // `generation` changes when an import or a reset replaces the diary underneath the editor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDay, generation]);
@@ -563,9 +579,23 @@ export function TodayScreen({
   // Nothing is estimated while dictation is still producing interim text.
   useEffect(() => {
     if (!data || listening) return;
+    // Enter just finished a line: food this phone can answer by itself is logged now. The pause below
+    // only exists to batch lines for the AI and to let half-typed lines settle.
+    if (lineFinishedRef.current) {
+      lineFinishedRef.current = false;
+      const known = buildLineRows(workingTextRef.current, entriesRef.current, statusRef.current, commitLastRef.current).filter(
+        (row) => row.completed && !row.entry && !row.status && isLoggableLine(row.text) && !notFoodLines.has(row.norm) && findLocalMatch(row.text.trim(), data.corrections, data.savedMeals)
+      );
+      if (known.length) {
+        mark("analyzeNow", String(known.length));
+        void analyzeRows(known);
+        return;
+      }
+    }
     const timer = setTimeout(() => {
       const rows = buildLineRows(workingTextRef.current, entriesRef.current, statusRef.current, commitLastRef.current);
       const pending = rows.filter((row) => row.completed && !row.entry && !row.status && isLoggableLine(row.text) && !notFoodLines.has(row.norm));
+      if (pending.length) mark("analyze", String(pending.length));
       if (pending.length) void analyzeRows(pending);
     }, ANALYZE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
@@ -707,6 +737,7 @@ export function TodayScreen({
       inputRef.current?.blur();
       animateLayout();
       void feedback("swipe");
+      mark("swipe");
       shiftDay(dx < 0 ? 1 : -1);
       return true;
     },
@@ -843,6 +874,8 @@ export function TodayScreen({
       });
     }
 
+    if (value.endsWith("\n")) mark("enter");
+    lineFinishedRef.current = value.split("\n").length > previous.split("\n").length;
     setWorkingText(value);
     setCommitLast(false);
     if (calorieOverlayVisible) setCalorieOverlayVisible(false);
@@ -1002,6 +1035,7 @@ export function TodayScreen({
                 if (dockBlurTimerRef.current) clearTimeout(dockBlurTimerRef.current);
                 dockBlurTimerRef.current = setTimeout(() => setInputFocused(false), 180);
               }}
+              onLayout={() => mark("inputLayout")}
               multiline
               scrollEnabled
               onScroll={(event) => noteScrollY.setValue(event.nativeEvent.contentOffset.y)}
