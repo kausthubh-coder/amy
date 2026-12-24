@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
-import { Bookmark, RefreshCw, X } from "lucide-react-native";
+import { Bookmark, RefreshCw, X } from "../icons";
 
 import { scaleMacroTotals, sumMacros } from "../agent/parse";
 import { InteractivePressable } from "../components/InteractivePressable";

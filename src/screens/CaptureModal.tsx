@@ -2,7 +2,7 @@ import { BarcodeScanningResult, CameraView, useCameraPermissions } from "expo-ca
 import * as ImagePicker from "expo-image-picker";
 import React, { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Image, Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
-import { Barcode, Camera, Check, Flashlight, Image as ImageIcon, KeyRound, Minus, Plus, RotateCcw, Search, Sparkles, X } from "lucide-react-native";
+import { Barcode, Camera, Check, Flashlight, Image as ImageIcon, KeyRound, Minus, Plus, RotateCcw, Search, Sparkles, X } from "../icons";
 
 import { AgentError } from "../agent/client";
 import { estimateImages } from "../agent/estimate";

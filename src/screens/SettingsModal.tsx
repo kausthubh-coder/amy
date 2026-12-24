@@ -2,7 +2,7 @@ import * as Clipboard from "expo-clipboard";
 import { File, Paths } from "expo-file-system";
 import { StorageAccessFramework } from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
-import { Copy, Download, FileText, Save, ShieldCheck, Upload } from "lucide-react-native";
+import { Copy, Download, FileText, Save, ShieldCheck, Upload } from "../icons";
 import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Platform, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 

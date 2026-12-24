@@ -2,7 +2,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { AmyExportBundle, AmyLocalData } from "../domain/types";
 import { seedLocalData } from "../domain/seed";
-import { isRecord, joinShards, migrateLocalData, migrateWithReport, MigrationReport, MonthShard, SCHEMA_VERSION, splitIntoShards } from "./migrate";
+import { toDateKey } from "../utils/date";
+import { mark } from "../perf";
+import { isRecord, joinShards, migrateLocalData, migrateWithReport, MigrationReport, monthOf, MonthShard, SCHEMA_VERSION, splitIntoShards } from "./migrate";
 
 export { migrateLocalData } from "./migrate";
 
@@ -35,7 +37,16 @@ function parseOrThrow(key: string, value: string): unknown {
   }
 }
 
-async function loadSharded(metaText: string): Promise<AmyLocalData> {
+// Asked for together with meta, so a start needs one trip to storage instead of two. Months missing
+// here are normal; `meta.months` stays the only authority on what must exist.
+const GUESSED_MONTHS = 60;
+
+function recentMonthKeys(): string[] {
+  const now = new Date();
+  return Array.from({ length: GUESSED_MONTHS }, (_, back) => `${MONTH_PREFIX}${toDateKey(new Date(now.getFullYear(), now.getMonth() - back, 1)).slice(0, 7)}`);
+}
+
+async function loadSharded(metaText: string, guessed: Map<string, string | null>): Promise<AmyLocalData> {
   const meta = parseOrThrow(META_KEY, metaText);
   if (
     !isRecord(meta) || meta.kind !== "amy-local-data" || !isRecord(meta.goal) || !isRecord(meta.settings) ||
@@ -46,8 +57,10 @@ async function loadSharded(metaText: string): Promise<AmyLocalData> {
     throw new StorageLoadError("The saved diary index is damaged and could not be read.");
   }
   const monthNames: string[] = meta.months;
-  const pairs = monthNames.length ? await AsyncStorage.multiGet(monthNames.map((month) => `${MONTH_PREFIX}${month}`)) : [];
-  const rows = new Map(pairs);
+  const missing = monthNames.map((month) => `${MONTH_PREFIX}${month}`).filter((key) => guessed.get(key) == null);
+  const pairs = missing.length ? await AsyncStorage.multiGet(missing) : [];
+  mark("multiGetDone");
+  const rows = new Map([...guessed, ...pairs]);
   const months = monthNames.map((month) => {
     const key = `${MONTH_PREFIX}${month}`;
     const value = rows.get(key);
@@ -57,19 +70,56 @@ async function loadSharded(metaText: string): Promise<AmyLocalData> {
       throw new StorageLoadError(`Saved data under ${key} is damaged and could not be read.`);
     }
     written.set(key, value);
-    return shard;
+    return shard as { entries: unknown[]; dayNotes: unknown[] };
   });
   written.set(META_KEY, metaText);
-  return joinShards(meta, months).data;
+  mark("parsed");
+  const joined = joinShards(meta, months).data;
+  mark("sanitized");
+  // Remember what is already on disk, so the first save after a start only writes the months that
+  // changed. Only when every record in the diary came through intact and in its own month: one dropped
+  // duplicate and one misfiled entry can cancel out in a count, so a damaged diary is saved in full.
+  const clean = splitIntoShards(joined).months;
+  const intact = monthNames.every((month, index) => {
+    const raw = months[index]!;
+    const atHome = (item: unknown) => isRecord(item) && typeof item.day === "string" && monthOf(item.day) === month;
+    return (
+      raw.entries.every((entry) => atHome(entry) && typeof (entry as Record<string, unknown>).createdAt === "string") &&
+      raw.dayNotes.every(atHome) &&
+      raw.entries.length === (clean[month]?.entries.length ?? 0) &&
+      raw.dayNotes.length === (clean[month]?.dayNotes.length ?? 0)
+    );
+  });
+  if (intact) Object.entries(clean).forEach(([month, shard]) => serializedShards.set(`${MONTH_PREFIX}${month}`, shard));
+  mark("primed");
+  return joined;
 }
 
 /**
  * Loads the diary. Never replaces unreadable data with a fresh seed: damaged storage raises
  * StorageLoadError so the UI can offer a raw export before anything is overwritten.
  */
-export async function loadLocalData(): Promise<AmyLocalData> {
-  const metaText = await AsyncStorage.getItem(META_KEY);
-  if (metaText !== null) return loadSharded(metaText);
+export function loadLocalData(): Promise<AmyLocalData> {
+  const early = earlyLoad;
+  earlyLoad = null;
+  return early ?? readLocalData();
+}
+
+let earlyLoad: Promise<AmyLocalData> | null = null;
+
+/** Starts the first read while the rest of the app is still loading; the next `loadLocalData` gets its result. */
+export function startLoadingEarly() {
+  earlyLoad = readLocalData();
+  // The provider reports a failure; this only stops an "unhandled rejection" before it is listening.
+  earlyLoad.catch(() => undefined);
+}
+
+async function readLocalData(): Promise<AmyLocalData> {
+  mark("loadStart");
+  const guessed = new Map(await AsyncStorage.multiGet([META_KEY, ...recentMonthKeys()]));
+  const metaText = guessed.get(META_KEY) ?? null;
+  mark("metaDone");
+  if (metaText !== null) return loadSharded(metaText, guessed);
 
   const legacy = await AsyncStorage.getItem(LEGACY_KEY);
   if (legacy !== null) {
@@ -109,7 +159,9 @@ function serializeShard(key: string, shard: MonthShard): string {
 }
 
 async function writeShards(data: AmyLocalData): Promise<void> {
+  mark("saveStart");
   const { meta, months } = splitIntoShards(data);
+  mark("saveSplit");
   const next = new Map<string, string>();
   const shards = new Map<string, MonthShard>();
   Object.entries(months).forEach(([month, shard]) => {
@@ -122,11 +174,16 @@ async function writeShards(data: AmyLocalData): Promise<void> {
   next.forEach((value, key) => {
     if (written.get(key) !== value) changed.push([key, value]);
   });
+  mark("saveSerialized", `${changed.length} shards ${changed.reduce((a, [, v]) => a + v.length, 0)} chars`);
   const removed = Array.from(written.keys()).filter((key) => key.startsWith(MONTH_PREFIX) && !next.has(key));
 
   // Months first, meta last: meta lists the months, so a crash mid-save never points at missing rows.
   if (changed.length) await AsyncStorage.multiSet(changed);
-  await AsyncStorage.setItem(META_KEY, JSON.stringify(meta));
+  mark("saveMonthsWritten");
+  const metaOut = JSON.stringify(meta);
+  mark("saveMetaSerialized", `${metaOut.length} chars`);
+  await AsyncStorage.setItem(META_KEY, metaOut);
+  mark("saveDone");
   if (removed.length) await AsyncStorage.multiRemove(removed);
 
   changed.forEach(([key, value]) => written.set(key, value));
