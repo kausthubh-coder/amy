@@ -165,16 +165,27 @@ export function parseInlineCalories(line: string): { title: string; calories: nu
 
 /**
  * The note after Undo of a removal. Untouched since the removal, the old text comes back exactly;
- * typed since, the removed lines are appended so nothing typed is lost. Entries that belong to
- * another day are returned as `elsewhere`: they go back to their own day, never into this note.
+ * typed or logged since, the removed lines are appended so nothing newer is lost, unless a line with
+ * that text is already there waiting for a food. Entries that belong to another day are returned as
+ * `elsewhere`: they go back to their own day, never into this note.
  */
-export function undoRemovedLines(day: string, current: string, textBefore: string, textAfter: string, removed: FoodEntry[]) {
+export function undoRemovedLines(day: string, current: string, textBefore: string, textAfter: string, removed: FoodEntry[], entries: FoodEntry[] = []) {
   const here = removed.filter((entry) => entry.day === day);
   const elsewhere = removed.filter((entry) => entry.day !== day);
   if (!here.length) return { here, elsewhere, next: null };
-  const lines = here.map((entry) => (entry.rawInput?.trim() || entry.title).replace(/[\r\n]+/g, " "));
-  const next = current === textAfter ? textBefore : [current.trimEnd(), ...lines].filter(Boolean).join("\n");
-  return { here, elsewhere, next };
+  const alreadyOrphaned = new Set(entriesWithoutLines(current, entries).map((entry) => entry.id));
+  const losesNewerFood = entriesWithoutLines(textBefore, [...here, ...entries]).some((entry) => !alreadyOrphaned.has(entry.id));
+  if (current === textAfter && !losesNewerFood) return { here, elsewhere, next: textBefore };
+  const waiting = buildLineRows(current, entries, {})
+    .filter((row) => row.norm && !row.entry)
+    .map((row) => row.norm);
+  const missing = here.filter((entry) => {
+    const index = waiting.indexOf(entryLineNorm(entry));
+    if (index !== -1) waiting.splice(index, 1);
+    return index === -1;
+  });
+  const lines = missing.map((entry) => (entry.rawInput?.trim() || entry.title).replace(/[\r\n]+/g, " "));
+  return { here, elsewhere, next: [current.trimEnd(), ...lines].filter(Boolean).join("\n") };
 }
 
 /** External text (deep links, widgets) must never auto-complete a line: collapse it to one line. */
