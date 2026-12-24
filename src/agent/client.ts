@@ -47,13 +47,28 @@ function headers(apiKey: string) {
   };
 }
 
-export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+/**
+ * Sends a request and reads its whole reply; the time limit covers both. The limit is raced, not only
+ * signalled: on Android, aborting Expo's fetch while the body is arriving never rejects text(), which at
+ * best resolves with half a body.
+ */
+export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; text: string }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeLimit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new AgentError("timeout", "The estimate took too long. Check your connection and retry."));
+      controller.abort();
+    }, timeoutMs);
+  });
+  const reply = async () => {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return { ok: response.ok, status: response.status, text: await response.text() };
+  };
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await Promise.race([reply(), timeLimit]);
   } catch (error) {
-    if (controller.signal.aborted) throw new AgentError("timeout", "The estimate took too long. Check your connection and retry.");
+    if (error instanceof AgentError) throw error;
     throw new AgentError("network", error instanceof Error && /network/i.test(error.message) ? "No connection. Retry when you are back online." : "Could not reach OpenRouter. Check your connection and retry.");
   } finally {
     clearTimeout(timer);
@@ -94,10 +109,9 @@ async function requestOnce(options: {
     options.timeoutMs
   );
 
-  const textBody = await response.text();
   let body: ChatCompletionResponse = {};
   try {
-    body = JSON.parse(textBody) as ChatCompletionResponse;
+    body = JSON.parse(response.text) as ChatCompletionResponse;
   } catch {
     body = {};
   }
@@ -156,7 +170,7 @@ export async function checkOpenRouterKey(apiKey: string): Promise<KeyCheck> {
     const response = await fetchWithTimeout("https://openrouter.ai/api/v1/key", { headers: headers(key) }, 12000);
     if (response.status === 401 || response.status === 403) return { ok: false, message: "OpenRouter does not recognize this key." };
     if (!response.ok) return { ok: false, message: `OpenRouter could not verify the key (${response.status}).` };
-    const body = (await response.json()) as { data?: { label?: string; limit_remaining?: number | null; is_free_tier?: boolean } };
+    const body = JSON.parse(response.text) as { data?: { label?: string; limit_remaining?: number | null; is_free_tier?: boolean } };
     const remaining = typeof body.data?.limit_remaining === "number" ? body.data.limit_remaining : undefined;
     return { ok: true, label: body.data?.label ?? "OpenRouter key", remaining, freeTier: Boolean(body.data?.is_free_tier) };
   } catch (error) {
