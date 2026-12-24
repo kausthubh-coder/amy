@@ -228,7 +228,8 @@ export function TodayScreen({
   const streakCount = useMemo(() => currentStreakDays(data?.entries ?? [], today), [data?.entries, today]);
   const lineRows = useMemo(() => buildLineRows(workingText, entries, lineStatuses, commitLast), [commitLast, entries, lineStatuses, workingText]);
   const editingEntry = useMemo(() => entries.find((entry) => entry.id === editingEntryId), [editingEntryId, entries]);
-  const hasKey = Boolean(data?.settings.openRouterKey.trim());
+  const openRouterKey = data?.settings.openRouterKey.trim() ?? "";
+  const hasKey = Boolean(openRouterKey);
   const compactChrome = windowWidth < 390;
   const dockSideInset = windowWidth >= 720 ? Math.max(18, (windowWidth - 720) / 2) : compactChrome ? 14 : 18;
   const floatingHeaderTop = Math.max(insets.top + (compactChrome ? 4 : 8), compactChrome ? 38 : 40);
@@ -586,14 +587,14 @@ export function TodayScreen({
     return () => clearTimeout(timer);
   }, [commitLast, reestimateEntry, workingText]);
 
-  // Adding a key later turns the "+ cal" placeholders back into estimates.
+  // Adding or replacing a key later turns the "+ cal" placeholders back into estimates.
   useEffect(() => {
-    if (!hasKey) return;
+    if (!openRouterKey) return;
     setLineStatuses((current) => {
       const next = Object.fromEntries(Object.entries(current).filter(([, status]) => status.phase !== "needs-calories"));
       return Object.keys(next).length === Object.keys(current).length ? current : next;
     });
-  }, [hasKey]);
+  }, [openRouterKey]);
 
   useEffect(() => {
     if (!focusSignal) return;
