@@ -31,7 +31,7 @@ import { shouldUseWebSearch } from "../agent/prompt";
 import { InteractivePressable } from "../components/InteractivePressable";
 import { MacroRing, ProgressBar } from "../components/NutritionBits";
 import { ToastViewport, useToast } from "../components/Toast";
-import { buildLineRows, entriesWithoutLines, isLoggableLine, LineRow as GenericLineRow, sanitizePrefill, undoRemovedLines, withFreshLine, withoutUnsentLine } from "../domain/lines";
+import { buildLineRows, entriesWithoutLines, isLoggableLine, LineRow as GenericLineRow, renderedRowHeight, sanitizePrefill, undoRemovedLines, withFreshLine, withoutUnsentLine } from "../domain/lines";
 import { applyNoteChange, judgeLineEdit, LineEdits, noLineEdits, withOriginalLine } from "../domain/noteEdits";
 import { totalsForDay } from "../domain/nutrition";
 import { createId } from "../domain/seed";
@@ -90,12 +90,6 @@ function animateLayout() {
 
 function isDaySwipeGesture(gesture: { dx: number; dy: number }) {
   return Math.abs(gesture.dx) > 24 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.1;
-}
-
-// The heights the text really rendered at, so the rail follows the system font size.
-function measuredLineHeight(lines: TextLayoutEventData["lines"], lineHeight: number) {
-  const measured = lines.reduce((sum, line) => sum + (Number.isFinite(line.height) ? line.height : 0), 0);
-  return Math.max(lineHeight, Math.ceil(measured || (lines.length || 1) * lineHeight));
 }
 
 function announce(message: string) {
@@ -197,6 +191,7 @@ export function TodayScreen({
   const [manualLine, setManualLine] = useState<{ key: string; text: string } | null>(null);
   const [calorieOverlayVisible, setCalorieOverlayVisible] = useState(false);
   const [lineHeights, setLineHeights] = useState<Record<string, number>>({});
+  const [sampleLineHeight, setSampleLineHeight] = useState<number | null>(null);
   // Scroll offset lives in an Animated value: the rail follows the note without re-rendering the screen.
   const noteScrollY = useRef(new Animated.Value(0)).current;
   const inputRef = useRef<TextInput>(null);
@@ -246,7 +241,8 @@ export function TodayScreen({
   const dockBottom = keyboardDockOffset || Math.max(insets.bottom + 10, 18);
   const dockReserve = dockBottom + 92;
   // The note text scales with the system font; the rail's row pitch and hit boxes scale with it.
-  const noteLineHeight = Math.round(NOTE_LINE_HEIGHT * fontScale);
+  // Android 14 and later enlarge big text less than fontScale says, so a rendered line decides.
+  const noteLineHeight = sampleLineHeight ?? NOTE_LINE_HEIGHT * fontScale;
   const railWidth = Math.round(LINE_RAIL_WIDTH * Math.min(fontScale, 1.3));
   const calorieHitHeight = Math.max(CALORIE_HIT_TARGET, noteLineHeight);
   const calorieHitStyle = { top: -(calorieHitHeight - noteLineHeight) / 2, height: calorieHitHeight };
@@ -308,7 +304,6 @@ export function TodayScreen({
     applyText(withFreshLine(repaired));
     setCommitLast(Boolean(repaired.trim()));
     setLineStatuses({});
-    setLineHeights({});
     noteScrollY.setValue(0);
     setEditingEntryId(null);
     setManualLine(null);
@@ -356,7 +351,7 @@ export function TodayScreen({
 
   const rememberLineHeight = useCallback(
     (key: string, event: NativeSyntheticEvent<TextLayoutEventData>) => {
-      const nextHeight = measuredLineHeight(event.nativeEvent.lines, noteLineHeight);
+      const nextHeight = renderedRowHeight(event.nativeEvent.lines, noteLineHeight);
       setLineHeights((current) => (current[key] === nextHeight ? current : { ...current, [key]: nextHeight }));
     },
     [noteLineHeight]
@@ -1113,6 +1108,9 @@ export function TodayScreen({
             />
 
             <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.measureLayer}>
+              <Text onTextLayout={(event) => setSampleLineHeight(event.nativeEvent.lines[0]?.height || null)} style={styles.measureText}>
+                M
+              </Text>
               {lineRows.map((row) => (
                 <Text
                   key={`measure-${row.key}`}
@@ -1130,7 +1128,8 @@ export function TodayScreen({
               <Animated.View style={[styles.lineRail, { width: railWidth, transform: [{ translateY: Animated.multiply(noteScrollY, -1) }] }]}>
                 {lineRows.map((row) => {
                   const rowHeight = lineHeights[row.key] ?? noteLineHeight;
-                  const phase = row.status?.phase;
+                  // The verdict outlives the status, which is dropped when the line moves or the day changes.
+                  const phase = row.status?.phase ?? (row.completed && !row.entry && notFoodLines.has(row.norm) ? "not-food" : undefined);
                   let content: React.ReactNode = null;
 
                   if (phase === "estimating" || phase === "searching") {

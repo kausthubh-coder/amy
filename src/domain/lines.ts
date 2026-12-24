@@ -193,6 +193,15 @@ export function sanitizePrefill(text: string | undefined | null) {
   return (text ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
+/**
+ * The height a note line really rendered at, for the calories beside it. Not rounded and not raised to
+ * a minimum: every row adds its error to all the rows below it.
+ */
+export function renderedRowHeight(lines: Array<{ height: number }>, lineHeight: number) {
+  const measured = lines.reduce((sum, line) => sum + (Number.isFinite(line.height) ? line.height : 0), 0);
+  return measured || Math.max(1, lines.length) * lineHeight;
+}
+
 /** The note as the editor shows it: an empty last line, so the next food never joins the one before it. */
 export function withFreshLine(text: string) {
   return text.trim() ? `${text.trimEnd()}\n` : text;
