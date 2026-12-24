@@ -13,7 +13,7 @@ Amy is an Android app, but there is no device or emulator here. Expo web runs th
 sh .agents/skills/verify-amy/scripts/web.sh start
 ```
 
-Starts Metro for web on port 19077 (override with `AMY_WEB_PORT`), writes the pid to `.artifacts/verify/.run/pid`, waits until `http://localhost:19077/` answers and the first bundle has built (20 to 40 s). Ready means the script prints `ready:`. On Windows the pid is the Windows pid of the shell that runs node; `stop` kills that tree. Edits to `src/` reload in the browser without a restart.
+Starts Metro for web on port 19077 (override with `AMY_WEB_PORT`), writes the pid to `.artifacts/verify/.run/pid`, waits until `http://localhost:19077/` answers and the first bundle has built (20 to 40 s). Ready means the script prints `ready:`. On Windows the pid is the Windows pid of the shell that runs node; `stop` kills that tree. Edits to `src/` reload in the browser without a restart. Metro runs with two workers, so several checkouts fit on one machine; `AMY_WEB_WORKERS` changes that.
 
 ## Doctor
 
