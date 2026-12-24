@@ -131,7 +131,7 @@ class Journey {
     const note = this.textbox("Food log for Today");
     await note.click();
     await this.page.keyboard.press("Control+End");
-    // A line Amy appended itself (saved meal, barcode, photo) has no newline after it, like any note.
+    // The last line may be one a person typed without Enter.
     const current = await note.inputValue();
     if (current && !current.endsWith("\n")) await this.page.keyboard.press("Enter");
     await note.pressSequentially(text);
@@ -206,6 +206,17 @@ const journeys = {
       const stored = await j.storage(() => ({ months: JSON.parse(localStorage.getItem("@amy/v2/meta")).months, keys: Object.keys(localStorage).filter((k) => k.startsWith("@amy/")) }));
       await j.equal(stored.months.includes(month), true, `meta.months lists ${month}`);
       await j.equal(stored.keys.includes(`@amy/v2/month/${month}`), true, `shard @amy/v2/month/${month} exists`);
+    });
+    await j.step("after a reload the next food starts on its own line", async () => {
+      const note = j.textbox("Food log for Today");
+      await note.focus();
+      await j.page.keyboard.press("Control+End");
+      await note.evaluate((element) => element.setSelectionRange(element.value.length, element.value.length));
+      await j.page.keyboard.type("toast 90 cal\n");
+      await j.button("Edit toast, 90 calories").waitFor({ state: "visible" });
+      await j.button("250 calories logged. Show details").waitFor({ state: "visible" });
+      await j.equal((await note.inputValue()).trimEnd(), "protein shake 160 cal\ncoffee\ntoast 90 cal", "note text");
+      await j.capture("typed-after-reload");
     });
   },
 

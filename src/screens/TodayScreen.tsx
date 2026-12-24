@@ -31,7 +31,7 @@ import { shouldUseWebSearch } from "../agent/prompt";
 import { InteractivePressable } from "../components/InteractivePressable";
 import { MacroRing, ProgressBar } from "../components/NutritionBits";
 import { ToastViewport, useToast } from "../components/Toast";
-import { buildLineRows, entriesWithoutLines, isLoggableLine, LineRow as GenericLineRow, sanitizePrefill, singleLineEdit, undoRemovedLines } from "../domain/lines";
+import { buildLineRows, entriesWithoutLines, isLoggableLine, LineRow as GenericLineRow, sanitizePrefill, singleLineEdit, undoRemovedLines, withFreshLine, withoutUnsentLine } from "../domain/lines";
 import { totalsForDay } from "../domain/nutrition";
 import { createId } from "../domain/seed";
 import { currentStreakDays } from "../domain/streaks";
@@ -218,6 +218,8 @@ export function TodayScreen({
   const lineRunRef = useRef<Record<string, number>>({});
   const pendingReestimateRef = useRef(new Map<string, number>());
   const externalNoteRef = useRef("");
+  // The line a link filled in, until the person edits it or presses Enter. It is neither logged nor saved.
+  const unsentPrefillRef = useRef("");
   const dataRef = useRef(data);
   const insets = useSafeAreaInsets();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -248,21 +250,42 @@ export function TodayScreen({
   const calorieHitStyle = { top: -(calorieHitHeight - noteLineHeight) / 2, height: calorieHitHeight };
   const measuredTextWidth = Math.max(80, windowWidth - 36 - railWidth - NOTE_ROW_GAP);
 
-  workingTextRef.current = workingText;
   commitLastRef.current = commitLast;
   selectedDayRef.current = selectedDay;
   entriesRef.current = entries;
   statusRef.current = lineStatuses;
   dataRef.current = data;
 
+  // Every text change goes through here. Android can deliver several keystrokes before React renders,
+  // and each one has to be compared with the text right before it, not with the last rendered text.
+  const applyText = useCallback((text: string) => {
+    workingTextRef.current = text;
+    setWorkingText(text);
+  }, []);
+
+  // Same for entries: one logged between two renders must be visible to the next keystroke.
+  const logEntry = useCallback(
+    (draft: FoodDraft, rawInput: string) => {
+      const entry = addEntryFromDraft(draft, rawInput, { appendNoteLine: false });
+      if (entry.day === selectedDayRef.current) entriesRef.current = [entry, ...entriesRef.current];
+    },
+    [addEntryFromDraft]
+  );
+
   const persistNote = useCallback(
     (day: string, text: string) => {
-      const trimmed = text.trimEnd();
-      updateDayNote(day, trimmed);
-      externalNoteRef.current = trimmed;
+      const saved = withoutUnsentLine(text, unsentPrefillRef.current).trimEnd();
+      updateDayNote(day, saved);
+      externalNoteRef.current = saved;
     },
     [updateDayNote]
   );
+
+  // Leaving the editor finishes the line being typed. Text that came from a link still waits for Enter.
+  const commitTypedLine = useCallback(() => {
+    const text = workingTextRef.current;
+    if (text.trim() && withoutUnsentLine(text, unsentPrefillRef.current) === text) setCommitLast(true);
+  }, []);
 
   // Day change: load that day's note. Entries that somehow lost their line get one back, so
   // nothing can count toward the total while being invisible in the log.
@@ -272,14 +295,15 @@ export function TodayScreen({
     const previousDay = previousDayRef.current;
     previousDayRef.current = selectedDay;
     if (previousDay && previousDay !== selectedDay && workingTextRef.current.trimEnd() !== externalNoteRef.current) {
-      updateDayNote(previousDay, workingTextRef.current.trimEnd());
+      updateDayNote(previousDay, withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current).trimEnd());
     }
+    unsentPrefillRef.current = "";
     const dayEntries = dataRef.current?.entries.filter((entry) => entry.day === selectedDay) ?? [];
     const orphans = entriesWithoutLines(note, dayEntries);
     const repaired = orphans.length ? [note.trimEnd(), ...orphans.map((entry) => (entry.rawInput ?? entry.title).replace(/[\r\n]+/g, " "))].filter(Boolean).join("\n") : note;
     externalNoteRef.current = repaired;
     if (repaired !== note) updateDayNote(selectedDay, repaired);
-    setWorkingText(repaired);
+    applyText(withFreshLine(repaired));
     setCommitLast(Boolean(repaired.trim()));
     setLineStatuses({});
     setLineHeights({});
@@ -299,9 +323,12 @@ export function TodayScreen({
     const previousExternalNote = externalNoteRef.current;
     if (note === workingTextRef.current) return;
 
+    // An unsent link line stays last, so an appended meal does not finish it.
+    const sent = withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current);
+    const unsent = sent === workingTextRef.current ? "" : unsentPrefillRef.current;
     let nextText = note;
     if (inputFocused || listening) {
-      const current = workingTextRef.current.trimEnd();
+      const current = sent.trimEnd();
       const previous = previousExternalNote.trimEnd();
       const appended = previous && note.startsWith(`${previous}\n`) ? note.slice(previous.length + 1).trimEnd() : !previous ? note.trimEnd() : "";
       if (!appended) return;
@@ -309,11 +336,11 @@ export function TodayScreen({
     }
 
     externalNoteRef.current = nextText;
-    if (nextText === workingTextRef.current) return;
+    if (nextText === workingTextRef.current.trimEnd()) return;
     animateLayout();
-    setWorkingText(nextText);
-    setCommitLast(true);
-  }, [inputFocused, listening, note]);
+    applyText(unsent ? `${nextText}\n${unsent}` : withFreshLine(nextText));
+    setCommitLast(!unsent);
+  }, [applyText, inputFocused, listening, note]);
 
   useEffect(() => {
     const activeKeys = new Set(buildLineRows(workingText, entriesRef.current, {}).map((row) => row.key));
@@ -346,10 +373,10 @@ export function TodayScreen({
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") return;
       persistNote(selectedDayRef.current, workingTextRef.current);
-      if (workingTextRef.current.trim()) setCommitLast(true);
+      commitTypedLine();
     });
     return () => subscription.remove();
-  }, [persistNote]);
+  }, [commitTypedLine, persistNote]);
 
   const setStatus = useCallback((key: string, status: LineStatus | null) => {
     animateLayout();
@@ -422,19 +449,31 @@ export function TodayScreen({
       const current = dataRef.current;
       if (!current || !rows.length) return;
       const day = selectedDayRef.current;
-      const stillWanted = (row: LineRow, runId: number) =>
-        lineRunRef.current[row.key] === runId &&
-        selectedDayRef.current === day &&
-        buildLineRows(workingTextRef.current, entriesRef.current, {}, commitLastRef.current).some((latest) => latest.key === row.key && latest.completed && !latest.entry);
+      const onThisDay = () => selectedDayRef.current === day;
+      const currentRun = (row: LineRow, runId: number) => lineRunRef.current[`${day} ${row.key}`] === runId;
+      // The line may have moved, or the person may be looking at another day by the time the reply
+      // comes. It is still logged where it was typed, as long as that day has the line without a food.
+      const stillWanted = (row: LineRow) => {
+        const rows = onThisDay()
+          ? buildLineRows(workingTextRef.current, entriesRef.current, {}, commitLastRef.current)
+          : buildLineRows(
+              dataRef.current?.dayNotes.find((item) => item.day === day)?.text ?? "",
+              dataRef.current?.entries.filter((entry) => entry.day === day) ?? [],
+              {},
+              true
+            );
+        return rows.some((latest) => latest.norm === row.norm && latest.completed && !latest.entry);
+      };
 
       const remote: Array<{ row: LineRow; runId: number }> = [];
       rows.forEach((row) => {
-        const runId = (lineRunRef.current[row.key] ?? 0) + 1;
-        lineRunRef.current[row.key] = runId;
+        const runKey = `${day} ${row.key}`;
+        const runId = (lineRunRef.current[runKey] ?? 0) + 1;
+        lineRunRef.current[runKey] = runId;
         const text = row.text.trim();
         const local = findLocalMatch(text, current.corrections, current.savedMeals);
         if (local) {
-          addEntryFromDraft(draftFromParts(local, text, day, local.source, { confidence: local.confidence, sourceLabel: local.sourceLabel }), text, { appendNoteLine: false });
+          logEntry(draftFromParts(local, text, day, local.source, { confidence: local.confidence, sourceLabel: local.sourceLabel }), text);
           announce(`${text}: ${local.macros.calories.toLocaleString()} calories`);
           void feedback("log");
           return;
@@ -459,8 +498,12 @@ export function TodayScreen({
           );
           let logged = 0;
           chunk.forEach(({ row, runId }, index) => {
-            if (!stillWanted(row, runId)) return;
+            if (!currentRun(row, runId)) return;
             const result = results[index];
+            if (!stillWanted(row) || (!onThisDay() && result?.status !== "ok")) {
+              if (onThisDay()) setStatus(row.key, null);
+              return;
+            }
             const text = row.text.trim();
             if (!result || result.status === "error") {
               failLine(row, runId, result?.error.message ?? "No estimate came back for this line.", false);
@@ -470,11 +513,7 @@ export function TodayScreen({
               announce(`${text}: not logged. ${result.note ?? "Amy does not think this is food."}`);
             } else {
               const { draft } = result;
-              addEntryFromDraft(
-                draftFromParts(draft, text, day, "ai_text", { confidence: draft.confidence, sourceLabel: draft.sourceLabel, assumptions: draft.assumptions }),
-                text,
-                { appendNoteLine: false }
-              );
+              logEntry(draftFromParts(draft, text, day, "ai_text", { confidence: draft.confidence, sourceLabel: draft.sourceLabel, assumptions: draft.assumptions }), text);
               delete errorCountRef.current[row.key];
               setStatus(row.key, null);
               announce(`${text}: ${draft.macros.calories.toLocaleString()} calories`);
@@ -486,8 +525,10 @@ export function TodayScreen({
         } catch (error) {
           const agentError = error instanceof AgentError ? error : new AgentError("network", error instanceof Error ? error.message : "The estimate failed.");
           const manualNow = needsSettings(agentError);
+          // These lines are tried again when the person comes back to their day.
+          if (!onThisDay()) return;
           chunk.forEach(({ row, runId }) => {
-            if (lineRunRef.current[row.key] === runId) failLine(row, runId, agentError.message, manualNow);
+            if (currentRun(row, runId)) failLine(row, runId, agentError.message, manualNow);
           });
           reportAgentError(agentError);
           if (agentError.fatal) {
@@ -497,7 +538,7 @@ export function TodayScreen({
         }
       }
     },
-    [addEntryFromDraft, agentContext, failLine, reportAgentError, setStatus, showToast]
+    [agentContext, failLine, logEntry, reportAgentError, setStatus, showToast]
   );
 
   const reestimateEntry = useCallback(
@@ -512,9 +553,10 @@ export function TodayScreen({
         return;
       }
       const key = row?.key ?? "";
-      const runId = (lineRunRef.current[key] ?? 0) + 1;
+      const runKey = `${entry.day} ${key}`;
+      const runId = (lineRunRef.current[runKey] ?? 0) + 1;
       if (key) {
-        lineRunRef.current[key] = runId;
+        lineRunRef.current[runKey] = runId;
         setStatus(key, { phase: shouldUseWebSearch(text) ? "searching" : "estimating", runId });
       }
       try {
@@ -528,7 +570,7 @@ export function TodayScreen({
         const latest = entriesRef.current.find((item) => item.id === entry.id);
         if (!latest) return;
         // A newer run for this line, or numbers the user confirmed meanwhile, win over this reply.
-        if (key && lineRunRef.current[key] !== runId) return;
+        if (key && lineRunRef.current[runKey] !== runId) return;
         if (!options.manual && (latest.userEdited || latest.source !== "ai_text")) return;
         if (result?.status === "ok") {
           const { draft } = result;
@@ -606,13 +648,15 @@ export function TodayScreen({
     const key = `${focusSignal}:${clean}`;
     if (lastPrefillRef.current === key) return;
     lastPrefillRef.current = key;
-    // Prefilled text is never auto-submitted: it lands on the last line and waits for Enter.
-    const next = workingTextRef.current.trim() ? `${workingTextRef.current.trimEnd()}\n${clean}` : clean;
+    // Prefilled text is never auto-submitted: it lands on the last line and waits for Enter. A second
+    // link replaces the first one's unsent line, because a line that is no longer last counts as finished.
+    const current = withoutUnsentLine(workingTextRef.current, unsentPrefillRef.current);
+    unsentPrefillRef.current = clean;
     animateLayout();
-    setWorkingText(next);
+    applyText(current.trim() ? `${current.trimEnd()}\n${clean}` : clean);
     setCommitLast(false);
     inputRef.current?.focus();
-  }, [focusSignal, prefillText]);
+  }, [applyText, focusSignal, prefillText]);
 
   const abortDictation = useCallback(() => {
     dictationRequestedRef.current = false;
@@ -684,7 +728,8 @@ export function TodayScreen({
     const base = speechBaseTextRef.current;
     const nextText = base ? `${base}\n${transcript}` : transcript;
     animateLayout();
-    setWorkingText(nextText);
+    unsentPrefillRef.current = "";
+    applyText(nextText);
     // Interim transcripts are not finished lines; only the final one may be logged.
     setCommitLast(Boolean(event.isFinal));
     if (event.isFinal) {
@@ -745,7 +790,7 @@ export function TodayScreen({
     const recognitionState = await ExpoSpeechRecognitionModule.getStateAsync().catch(() => "inactive");
     if (listening || acceptingSpeechRef.current || recognitionState === "starting" || recognitionState === "recognizing" || recognitionState === "stopping") {
       persistNote(selectedDay, workingTextRef.current);
-      if (workingTextRef.current.trim()) setCommitLast(true);
+      commitTypedLine();
       abortDictation();
       return;
     }
@@ -779,7 +824,7 @@ export function TodayScreen({
       setListening(false);
       showToast({ kind: "error", message: "Dictation could not start on this device." });
     }
-  }, [abortDictation, listening, persistNote, selectedDay, showToast]);
+  }, [abortDictation, commitTypedLine, listening, persistNote, selectedDay, showToast]);
 
   useEffect(() => {
     if (!dictationSignal || lastDictationSignalRef.current === dictationSignal) return;
@@ -798,9 +843,10 @@ export function TodayScreen({
     elsewhere.forEach((entry) => restoreEntry(entry));
     if (next === null) return;
     here.forEach((entry) => restoreEntry(entry, next.trimEnd()));
+    entriesRef.current = [...here, ...entriesRef.current];
     externalNoteRef.current = next.trimEnd();
     animateLayout();
-    setWorkingText(next);
+    applyText(next);
     setCommitLast(true);
   };
 
@@ -843,7 +889,8 @@ export function TodayScreen({
       });
     }
 
-    setWorkingText(value);
+    applyText(value);
+    unsentPrefillRef.current = "";
     setCommitLast(false);
     if (calorieOverlayVisible) setCalorieOverlayVisible(false);
   };
@@ -857,7 +904,7 @@ export function TodayScreen({
     else lines[index] = replacement.replace(/[\r\n]+/g, " ");
     const next = lines.join("\n");
     animateLayout();
-    setWorkingText(next);
+    applyText(next);
     persistNote(selectedDay, next);
     return next;
   };
@@ -880,6 +927,7 @@ export function TodayScreen({
     const previousText = workingTextRef.current;
     deleteEntry(entry.id);
     const afterText = replaceLineForEntry(entry, null);
+    entriesRef.current = entriesRef.current.filter((item) => item.id !== entry.id);
     setEditingEntryId(null);
     showToast({
       kind: "info",
@@ -891,7 +939,7 @@ export function TodayScreen({
 
   const createManualEntry = (line: string, fields: FoodFields) => {
     const text = line.trim();
-    addEntryFromDraft(draftFromParts(fields, text, selectedDay, "manual", { confidence: 1, sourceLabel: "Manual" }), text, { appendNoteLine: false });
+    logEntry(draftFromParts(fields, text, selectedDay, "manual", { confidence: 1, sourceLabel: "Manual" }), text);
     rememberFood(text, fields);
     if (manualLine) setStatus(manualLine.key, null);
     setManualLine(null);
@@ -996,8 +1044,7 @@ export function TodayScreen({
                 if (skipNextBlurSaveRef.current) skipNextBlurSaveRef.current = false;
                 else {
                   persistNote(selectedDay, workingTextRef.current);
-                  // Leaving the editor finishes the line being typed, so it is never silently unlogged.
-                  if (workingTextRef.current.trim()) setCommitLast(true);
+                  commitTypedLine();
                 }
                 if (dockBlurTimerRef.current) clearTimeout(dockBlurTimerRef.current);
                 dockBlurTimerRef.current = setTimeout(() => setInputFocused(false), 180);

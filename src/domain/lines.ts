@@ -181,3 +181,15 @@ export function undoRemovedLines(day: string, current: string, textBefore: strin
 export function sanitizePrefill(text: string | undefined | null) {
   return (text ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 }
+
+/** The note as the editor shows it: an empty last line, so the next food never joins the one before it. */
+export function withFreshLine(text: string) {
+  return text.trim() ? `${text.trimEnd()}\n` : text;
+}
+
+/** The note without the last line, when that line is still exactly the text a link filled in. */
+export function withoutUnsentLine(text: string, unsent: string) {
+  if (!unsent) return text;
+  const lines = splitLogLines(text);
+  return lines[lines.length - 1] === unsent ? lines.slice(0, -1).join("\n") : text;
+}

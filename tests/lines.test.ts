@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildLineRows, entriesWithoutLines, isLoggableLine, isSmallLineEdit, parseInlineCalories, sanitizePrefill, singleLineEdit, undoRemovedLines } from "../src/domain/lines";
+import { buildLineRows, entriesWithoutLines, isLoggableLine, isSmallLineEdit, parseInlineCalories, sanitizePrefill, singleLineEdit, undoRemovedLines, withFreshLine, withoutUnsentLine } from "../src/domain/lines";
 import { FoodEntry } from "../src/domain/types";
 
 function entry(id: string, rawInput: string, createdAt: string): FoodEntry {
@@ -104,4 +104,17 @@ test("undo after a removal puts the lines back where the person expects", () => 
   assert.equal(other.next, null);
   assert.deepEqual(other.here, []);
   assert.deepEqual(other.elsewhere.map((item) => item.id), ["a"]);
+});
+
+test("a reopened note starts the next food on its own line", () => {
+  assert.equal(withFreshLine("coffee 5 cal"), "coffee 5 cal\n");
+  assert.equal(withFreshLine("coffee 5 cal\n"), "coffee 5 cal\n");
+  assert.equal(withFreshLine(""), "");
+});
+
+test("text a link filled in is left out until it is edited or sent", () => {
+  assert.equal(withoutUnsentLine("toast\neggs", "eggs"), "toast");
+  assert.equal(withoutUnsentLine("toast\neggs\n", "eggs"), "toast\neggs\n", "Enter sends it");
+  assert.equal(withoutUnsentLine("toast\n2 eggs", "eggs"), "toast\n2 eggs", "an edit makes it the person's own");
+  assert.equal(withoutUnsentLine("toast", ""), "toast");
 });

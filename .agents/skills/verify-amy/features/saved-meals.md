@@ -30,4 +30,4 @@ Not scripted: quantities (`2 x overnight oats`) and "Save as meal" from the edit
 - Tapping the dimmed area closes this sheet (intended); the Settings and edit sheets do not close that way because they hold typed text.
 - The sheet's `textbox "Calories"` shares its name with the edit sheet's; only one sheet is open at a time.
 - The delete toast shows inside the sheet and, behind the backdrop, at the root, so there are two `Undo` buttons on web; use the one inside `[aria-modal="true"]`.
-- The line Add puts in the note has no newline after it. Typing straight on continues that line (and the app treats it as an edit of the same food); press Enter first.
+- The note shows an empty line after the one Add puts in, so typing straight on starts the next food.
