@@ -183,7 +183,7 @@ export async function lookupOpenFoodFactsProduct(barcode: string, day: string): 
     const response = await fetchWithTimeout(url, { headers }, 12000);
     let body: OpenFoodFactsResponse = {};
     try {
-      body = (await response.json()) as OpenFoodFactsResponse;
+      body = JSON.parse(response.text) as OpenFoodFactsResponse;
     } catch {
       body = {};
     }

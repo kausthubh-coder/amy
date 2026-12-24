@@ -240,7 +240,11 @@ export function FoodEditModal({
               {entry.assumptions ? <Text style={styles.infoText}>{entry.assumptions}</Text> : null}
             </View>
           ) : null}
-          {creating ? <Text style={styles.infoText}>No AI key is set, so Amy will not guess. Enter what you know; only calories are required.</Text> : null}
+          {creating ? (
+            <Text style={styles.infoText}>
+              {canReestimate ? "Amy has no estimate for this line." : "No AI key is set, so Amy will not guess."} Enter what you know; only calories are required.
+            </Text>
+          ) : null}
 
           <View style={styles.card}>
             <Text style={styles.label}>Food</Text>

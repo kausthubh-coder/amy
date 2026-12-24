@@ -79,6 +79,8 @@ function AppBody() {
 
   const openModal = useCallback((modal: AppModal, nextCaptureMode?: CaptureMode) => {
     if (nextCaptureMode) setCaptureMode(nextCaptureMode);
+    // A barcode from an earlier link must not be looked up again when the dock opens the sheet.
+    setPrefillBarcode("");
     setActiveModal(modal);
   }, []);
 
@@ -142,7 +144,7 @@ function AppBody() {
       <ModalShell visible={activeModal === "settings"} title="Settings" onClose={() => setActiveModal(null)}>
         <SettingsModal />
       </ModalShell>
-      <ModalShell visible={activeModal === "capture"} title={captureTitle} titleIcon={captureTitleIcon} onClose={() => setActiveModal(null)} dismissOnBackdrop>
+      <ModalShell visible={activeModal === "capture"} title={captureTitle} titleIcon={captureTitleIcon} onClose={() => setActiveModal(null)}>
         <CaptureModal
           mode={captureMode}
           onDone={() => setActiveModal(null)}

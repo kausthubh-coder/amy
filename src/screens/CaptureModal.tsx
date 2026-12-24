@@ -19,6 +19,7 @@ import { getLocationContext } from "../services/location";
 import { lookupOpenFoodFactsProduct } from "../services/openFoodFacts";
 import { useAppData } from "../store/AppDataContext";
 import { colors } from "../theme";
+import { parseUserNumber } from "../utils/number";
 import { confidenceLabel } from "./FoodEditModal";
 import { CaptureMode } from "./TodayScreen";
 
@@ -151,12 +152,12 @@ export function CaptureModal({
     void lookupBarcode(result.data, "scan");
   };
 
-  const productPortion = product?.portion ? { ...product.portion, amount: Math.max(0, Number(servings.replace(",", ".")) || 0) } : undefined;
+  const productPortion = product?.portion ? { ...product.portion, amount: Math.max(0, parseUserNumber(servings) ?? 0) } : undefined;
   const productMacros = productPortion ? macrosForPortion(productPortion) : product?.macros;
 
   const stepServings = (delta: number) => {
     const step = product?.portion?.unit === "g" ? delta * 10 : delta * 0.5;
-    const next = Math.max(step > 0 ? step : 0, (Number(servings.replace(",", ".")) || 0) + step);
+    const next = Math.max(step > 0 ? step : 0, (parseUserNumber(servings) ?? 0) + step);
     setServings(String(Number(next.toFixed(2))));
   };
 

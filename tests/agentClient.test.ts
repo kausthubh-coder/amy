@@ -117,6 +117,23 @@ test("a hung request times out instead of estimating forever", async () => {
   );
 });
 
+// Headers arrive, then nothing: text() never settles, and an abort does not reject it either. Expo's
+// Android fetch never rejects text() (its NativeResponse only answers once the body has ended).
+function stalledReply() {
+  return new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode('{"choices":[')) }), { status: 200 });
+}
+
+test("a reply that stops halfway times out instead of estimating forever", { timeout: 5000 }, async () => {
+  await withFetch(stalledReply, async (calls) => {
+    await assert.rejects(
+      runAgentChat({ apiKey: "sk-or-test", models: ["a/model", "b/model"], messages: [{ role: "user", content: "coffee" }], webSearch: false, timeoutMs: 20 }),
+      (error: unknown) => error instanceof AgentError && error.kind === "timeout" && error.message === "The estimate took too long. Check your connection and retry."
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.signal?.aborted, true);
+  });
+});
+
 test("web search is only attached when the line names a brand or venue", async () => {
   await withFetch(
     () => reply({ lines: [{ line: 1, items: [item("Meal", 600)], assumptions: "", sourceLabel: "Restaurant estimate" }] }),
