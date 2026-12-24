@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Linking, StatusBar, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { Barcode, Camera, Tags } from "lucide-react-native";
+import { Barcode, Camera, Tags } from "./src/icons";
 
 import { ModalShell } from "./src/components/ModalShell";
 import { ErrorBoundary, RecoveryScreen } from "./src/components/RecoveryScreen";

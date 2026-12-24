@@ -20,7 +20,7 @@ import {
   View
 } from "react-native";
 import type { KeyboardEvent, NativeSyntheticEvent, TextLayoutEventData } from "react-native";
-import { Barcode, Camera, Flame, Mic, Plus, Settings } from "lucide-react-native";
+import { Barcode, Camera, Flame, Mic, Plus, Settings } from "../icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AgentError } from "../agent/client";
