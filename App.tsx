@@ -142,7 +142,7 @@ function AppBody() {
       <ModalShell visible={activeModal === "settings"} title="Settings" onClose={() => setActiveModal(null)}>
         <SettingsModal />
       </ModalShell>
-      <ModalShell visible={activeModal === "capture"} title={captureTitle} titleIcon={captureTitleIcon} onClose={() => setActiveModal(null)} dismissOnBackdrop>
+      <ModalShell visible={activeModal === "capture"} title={captureTitle} titleIcon={captureTitleIcon} onClose={() => setActiveModal(null)}>
         <CaptureModal
           mode={captureMode}
           onDone={() => setActiveModal(null)}
