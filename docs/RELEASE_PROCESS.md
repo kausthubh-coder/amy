@@ -112,18 +112,15 @@ npm run prebuild:android
 npm run build:local:android:arm64
 ```
 
-Release prebuild applies ABI splits. Outputs land under:
+Prebuild sets `reactNativeArchitectures=arm64-v8a` in `android/gradle.properties`, so only that ABI is compiled. The output lands under:
 
 ```text
 android/app/build/outputs/apk/release/app-arm64-v8a-release.apk   ← attach this to GitHub Releases for Izzy
-android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
-android/app/build/outputs/apk/release/app-x86-release.apk
-android/app/build/outputs/apk/release/app-x86_64-release.apk
 ```
 
 Rename the arm64 file before upload, for example `amy-1.0.11-arm64-v8a-release.apk`. Do not attach the universal/fat APK; v1.0.9 was ~98MB because it embedded every ABI.
 
-`npm run build:local:android` still builds every ABI split. Use `build:local:android:arm64` when you only need the Izzy artifact.
+`npm run build:local:android` builds the ABIs in `android/gradle.properties`, which is the same arm64 APK. For another ABI, such as an x86_64 emulator, run `./gradlew assembleRelease -PreactNativeArchitectures=x86_64` in `android/`. List several with commas to get one APK each. `expo run:android` picks the ABI of the connected device by itself for a debug build. For `--variant release` or `--all-arch`, set `ORG_GRADLE_PROJECT_reactNativeArchitectures` to the ABIs you want.
 
 Native libraries are stored compressed in the APK via `packaging.jniLibs.useLegacyPackaging` in `plugins/amy-release.gradle` so the arm64 file stays near Izzy's ~30MB guideline. Do not set `expo.useLegacyPackaging` or `android.bundle.enableUncompressedNativeLibs` in gradle.properties; both map to a Gradle option removed in AGP 8.1. From the v1.0.9 universal APK, arm64-only + compressed `.so` files estimate at **about 25MB**. Hermes, the JS bundle, remaining native libs (including ML Kit barcode / `libbarhopper_v3.so`), and dex still make up that size.
 
@@ -137,7 +134,7 @@ npm run build:production:android
 
 That uses the `production` profile in `eas.json` (`buildType: apk`, `applicationArchivePath` matching `*arm64-v8a*.apk`). Store the same release keystore in EAS credentials or inject `MYAPP_UPLOAD_*` as EAS secrets. Preview builds use the same arm64 glob.
 
-`production-aab` remains available if an Android App Bundle is needed later. It is not the Izzy artifact.
+`production-aab` remains available if an Android App Bundle is needed later, and builds all four ABIs. It is not the Izzy artifact.
 
 Before using EAS for public releases, confirm:
 

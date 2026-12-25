@@ -2,19 +2,24 @@ const { createRunOncePlugin, withAppBuildGradle, withDangerousMod, withGradlePro
 const fs = require("fs");
 const path = require("path");
 
-// AsyncStorage caps its database at 6 MB by default. The diary is sharded by month, but years of
-// logging still add up, so give it room well before anyone can hit the ceiling.
-function withAmyStorageSize(config) {
+const gradleProperties = {
+  // AsyncStorage caps its database at 6 MB by default. The diary is sharded by month, but years of
+  // logging still add up, so give it room well before anyone can hit the ceiling.
+  AsyncStorage_db_size_in_MB: "64",
+  // Expo's default compiles C++ for four ABIs. Amy ships arm64-v8a only.
+  reactNativeArchitectures: "arm64-v8a"
+};
+
+function withAmyGradleProperties(config) {
   return withGradleProperties(config, (config) => {
-    const key = "AsyncStorage_db_size_in_MB";
-    config.modResults = config.modResults.filter((item) => !(item.type === "property" && item.key === key));
-    config.modResults.push({ type: "property", key, value: "64" });
+    config.modResults = config.modResults.filter((item) => !(item.type === "property" && item.key in gradleProperties));
+    for (const [key, value] of Object.entries(gradleProperties)) config.modResults.push({ type: "property", key, value });
     return config;
   });
 }
 
 function withAmyReleaseAndroid(config) {
-  config = withAmyStorageSize(config);
+  config = withAmyGradleProperties(config);
   config = withDangerousMod(config, [
     "android",
     async (config) => {
@@ -33,4 +38,4 @@ function withAmyReleaseAndroid(config) {
   });
 }
 
-module.exports = createRunOncePlugin(withAmyReleaseAndroid, "with-amy-release-android", "1.1.0");
+module.exports = createRunOncePlugin(withAmyReleaseAndroid, "with-amy-release-android", "1.2.0");
