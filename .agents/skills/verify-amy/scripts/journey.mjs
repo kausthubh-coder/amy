@@ -5,15 +5,21 @@
 // Needs a running server (scripts/web.sh start). Browser: the installed Chrome or Edge through Playwright,
 // which installs itself into .artifacts/verify/.tools on first use (no browser download).
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const tools = path.join(root, ".artifacts", "verify", ".tools");
-const baseUrl = process.env.AMY_WEB_URL ?? `http://localhost:${process.env.AMY_WEB_PORT ?? "19077"}`;
+const baseUrl = process.env.AMY_WEB_URL ?? `http://localhost:${process.env.AMY_WEB_PORT ?? serverPort()}`;
 const PLAYWRIGHT_VERSION = "1.64";
+
+/** The port web.sh last started this checkout's server on. */
+function serverPort() {
+  const file = path.join(root, ".artifacts", "verify", ".run", "port");
+  return existsSync(file) ? readFileSync(file, "utf8").trim() : "19077";
+}
 
 function loadPlaywright() {
   const manifest = path.join(tools, "package.json");
@@ -47,7 +53,7 @@ async function launchBrowser(chromium) {
 function stamp() {
   const now = new Date();
   const pad = (value) => String(value).padStart(2, "0");
-  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
 class Journey {
@@ -112,11 +118,9 @@ class Journey {
     if (actual !== expected) throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
 
-  /** Fresh diary, through the screens a person sees: clear storage, reload, finish onboarding with the defaults. */
+  /** Fresh diary, through the screens a person sees: a new browser context has no storage, so finish onboarding with the defaults. */
   async freshToday() {
     await this.page.goto(baseUrl, { waitUntil: "load", timeout: 90000 });
-    await this.page.evaluate(() => localStorage.clear());
-    await this.page.reload({ waitUntil: "load", timeout: 90000 });
     await this.see("Set your target", 60000);
     await this.button("Continue").click();
     await this.see("Smart estimates");
@@ -142,8 +146,6 @@ const journeys = {
   async onboarding(j) {
     await j.step("start with an empty diary", async () => {
       await j.page.goto(baseUrl, { waitUntil: "load", timeout: 90000 });
-      await j.page.evaluate(() => localStorage.clear());
-      await j.page.reload({ waitUntil: "load", timeout: 90000 });
       await j.see("Set your target", 60000);
       await j.equal(await j.textbox("Daily calorie target").inputValue(), "2000", "default target");
       await j.capture("set-your-target");
@@ -354,33 +356,48 @@ async function main() {
   }
   log(`# Amy verify run ${path.basename(runDir)}\n\nURL: ${baseUrl}\nHEAD: ${head}\nViewport: 412x915 (Pixel 7)\nOpenRouter key: empty, so no request leaves the browser.\n`);
 
+  try {
+    await fetch(baseUrl, { signal: AbortSignal.timeout(30000) });
+  } catch {
+    log(`FAILED: no server answers at ${baseUrl}. Start it with: sh .agents/skills/verify-amy/scripts/web.sh start`);
+    process.exit(1);
+  }
+
   const { chromium } = loadPlaywright();
   const browser = await launchBrowser(chromium);
-  const failures = [];
-  try {
-    for (const name of names) {
-      const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 1 });
-      const page = await context.newPage();
-      page.setDefaultTimeout(10000);
-      const dir = path.join(runDir, name);
-      mkdirSync(dir, { recursive: true });
-      const journey = new Journey(name, page, dir, log);
-      log(`\n## ${name}`);
+
+  // Each journey has its own browser context and diary, so they run side by side. A journey's lines
+  // are held back until it ends, which keeps run.md readable.
+  const run = async (name) => {
+    const lines = [`\n## ${name}`];
+    const context = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    const dir = path.join(runDir, name);
+    mkdirSync(dir, { recursive: true });
+    const journey = new Journey(name, page, dir, (line) => lines.push(line));
+    try {
+      await journeys[name](journey);
+      lines.push(`PASS ${name}`);
+      return true;
+    } catch (error) {
       try {
-        await journeys[name](journey);
-        log(`PASS ${name}`);
-      } catch (error) {
-        failures.push(name);
-        try {
-          await journey.capture("failure");
-        } catch {
-          // The page may be gone; the error below still says what failed.
-        }
-        log(`FAIL ${name}: ${error.message.split("\n")[0]}`);
-      } finally {
-        await context.close();
+        await journey.capture("failure");
+      } catch {
+        // The page may be gone; the error below still says what failed.
       }
+      lines.push(`FAIL ${name}: ${error.message.split("\n")[0]}`);
+      return false;
+    } finally {
+      log(lines.join("\n"));
+      await context.close();
     }
+  };
+
+  let failures = [];
+  try {
+    const passed = await Promise.all(names.map(run));
+    failures = names.filter((_, index) => !passed[index]);
   } finally {
     await browser.close();
   }
