@@ -6,6 +6,9 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 RUN="$ROOT/.artifacts/verify/.run"
 PORT="${AMY_WEB_PORT:-19077}"
+# Metro sizes its worker pool from the core count, and the idle workers keep their memory. Two build
+# Amy's bundle about as fast and leave room for the other checkouts on this machine.
+WORKERS="${AMY_WEB_WORKERS:-2}"
 mkdir -p "$RUN"
 
 windows() {
@@ -42,7 +45,7 @@ case "${1:-}" in
     [ -d "$ROOT/node_modules/expo" ] || { echo "run npm ci first"; exit 1; }
     echo "$PORT" > "$RUN/port"
     cd "$ROOT"
-    EXPO_NO_TELEMETRY=1 BROWSER=none node node_modules/expo/bin/cli start --web --port "$PORT" > "$RUN/web.log" 2>&1 &
+    EXPO_NO_TELEMETRY=1 BROWSER=none node node_modules/expo/bin/cli start --web --port "$PORT" --max-workers "$WORKERS" > "$RUN/web.log" 2>&1 &
     pid=$!
     # In Git Bash $! is an MSYS pid. tasklist and taskkill want the Windows pid of the shell that
     # runs node; killing that pid with /T takes node down with it.
