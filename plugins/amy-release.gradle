@@ -39,12 +39,17 @@ def amyReleaseSigningReady = (
     amyKeyPassword != null
 )
 
+// One APK per ABI in reactNativeArchitectures, so the app compiles C++ for the same ABIs as its libraries.
+// gradle.properties says arm64-v8a, the only ABI Amy ships. -PreactNativeArchitectures=x86_64 overrides it,
+// and `expo run:android` passes the device's own ABI that way for a debug build.
+def amyAbis = findProperty("reactNativeArchitectures").split(",").collect { it.trim() }
+
 android {
     splits {
         abi {
             enable true
             reset()
-            include "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+            include(*amyAbis)
             universalApk false
         }
     }
