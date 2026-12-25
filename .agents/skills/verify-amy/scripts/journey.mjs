@@ -225,6 +225,8 @@ const journeys = {
     await j.step("Enter in the Calories field saves the edit", async () => {
       await j.button("Edit coffee, 5 calories").click();
       await j.see("Edit Food");
+      // The sheet paints before it loads the entry's numbers; a fill sent in that gap lands after the old "5".
+      await j.page.waitForFunction(() => document.querySelector('[aria-modal="true"] input[aria-label="Calories"]')?.value === "5");
       await j.textbox("Calories").fill("12");
       await j.textbox("Calories").press("Enter");
       await j.button("Edit coffee, 12 calories").waitFor({ state: "visible" });
