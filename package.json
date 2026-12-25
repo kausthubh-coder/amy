@@ -19,7 +19,7 @@
     "web": "expo start --web --host lan",
     "android": "expo run:android",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests",
-    "test:unit": "tsx --test tests/*.test.ts",
+    "test:unit": "tsx --test --experimental-test-isolation=none tests/*.test.ts",
     "test": "npm run typecheck && npm run test:unit",
     "eval:agent": "tsx scripts/eval-agent.ts",
     "check:deps": "expo install --check",
@@ -60,6 +60,13 @@
     "@types/node": "^22.20.3",
     "@types/react": "~19.2.2",
     "tsx": "^4.23.13",
-    "typescript": "~6.0.3"
+    "typescript": "~7.1.2"
+  },
+  "expo": {
+    "install": {
+      "exclude": [
+        "typescript"
+      ]
+    }
   }
 }

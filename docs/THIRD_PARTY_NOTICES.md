@@ -31,7 +31,7 @@ This file does **not** relicense third-party software. Dependencies, runtime ser
 | `react-native-safe-area-context` | 5.7.0 | MIT |
 | `react-native-svg` | 15.15.4 | MIT |
 | `react-native-web` | 0.21.2 | MIT |
-| `typescript` | 6.0.3 | Apache-2.0 |
+| `typescript` | 7.1.2 | Apache-2.0 |
 
 The full transitive dependency tree is locked in `package-lock.json`.
 
