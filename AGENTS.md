@@ -4,7 +4,7 @@ Android-first calorie tracker: Expo SDK 56, React Native 0.85, TypeScript, no ba
 
 ## Before you change anything
 
-1. In a new worktree, `.agents/skills/worktree-amy/SKILL.md` (`npm ci`, `npm test`, a port of its own). `npm test` must be green before and after your change.
+1. In a new worktree, `.agents/skills/worktree-amy/SKILL.md` (`setup.sh`, `npm test`, a port of its own). `npm test` must be green before and after your change.
 2. Read `.agents/skills/verify-amy/SKILL.md`. The app runs here as Expo web on a free port. There is no Android device or emulator, so camera, dictation, widgets, the soft keyboard and the splash stay unverified, and your report must say so.
 
 ## Where things are

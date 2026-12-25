@@ -10,11 +10,13 @@ Amy has no backend, no env file, and no secrets: a checkout needs dependencies a
 ## Setup
 
 ```sh
-npm ci
+sh .agents/skills/worktree-amy/scripts/setup.sh
 npm test
 ```
 
-Done when `npm test` ends with the typecheck clean and all unit tests passing. Rerunning `npm ci` on a healthy checkout takes about a minute; skip it when `node_modules/.package-lock.json` is newer than `package-lock.json`.
+`setup.sh` prints `ready:` when `node_modules` matches `package-lock.json`. On a Mac a new worktree gets it in a few seconds, cloned from another Amy worktree with the same lockfile that has never run gradle, and the clone takes almost no disk. With no match, or on Windows and Linux, it runs `npm ci`. Run it again after switching to a branch with a different lockfile.
+
+Done when `npm test` ends with the typecheck clean and all unit tests passing.
 
 ## Port
 
