@@ -5,7 +5,7 @@ description: Run Amy (the Expo calorie tracker) as Expo web and prove a change b
 
 # Verify Amy
 
-Amy is an Android app, but there is no device or emulator here. Expo web runs the same React code against the same storage and line-pairing logic, so it proves the logging flow, sheets, settings and persistence. It cannot prove camera, dictation, widgets, the soft keyboard, haptics, the splash, or anything in `plugins/`. Say which of those your change touches and that they stay unverified.
+Amy is an Android app, and most checks run on Expo web. It runs the same React code against the same storage and line-pairing logic, so it proves the logging flow, sheets, settings and persistence. Web cannot prove camera, dictation, widgets, the soft keyboard, haptics, the splash, or anything in `plugins/`. Say which of those your change touches and that they stay unverified.
 
 ## Launch
 
@@ -50,6 +50,20 @@ A change the journeys do not cover gets a new step in the matching journey (or a
 
 Typing into the note with a trailing newline completes the line (`"coffee\n"`). Without an OpenRouter key every completed line shows `+ cal`; a line with inline calories (`latte 190 cal`) logs at once; a remembered food or a saved meal's exact name logs at once. Keep the key empty so nothing leaves the browser. After a sheet closes, wait until no `[aria-modal="true"]` element is left (about 300 ms) before typing into the note; keystrokes sent during the slide-out go to the sheet's focus trap and vanish. A line Amy appended itself (a saved meal, a barcode) ends without a newline, like any note, so press Enter before typing the next line or the two merge into one.
 
+## Android
+
+On the Mac mini, a change to the JavaScript can also run on an Android emulator, without a gradle build:
+
+```sh
+sh .agents/skills/verify-amy/scripts/android.sh           # writes .artifacts/verify/amy-test.apk
+SERIAL=$(emu get --who "amy/<task>")                      # waits its turn for the shared emulator
+adb -s "$SERIAL" uninstall com.kaust.amy                  # only when an APK with another key is installed
+adb -s "$SERIAL" install -r .artifacts/verify/amy-test.apk
+emu done "$SERIAL"                                        # when you finish
+```
+
+The script puts this checkout's JavaScript into the last release APK and signs it with a throwaway key. It stops and lists the reasons when `app.json`, `plugins/`, `assets/` or a native package changed since that release: build once with gradle then, and pass that APK as `AMY_BASE_APK` for later JavaScript changes. Join the emulator queue before you build, because the wait is often longer than the build. Never hand this APK to a person; releases come from `ship-amy`.
+
 ## Evidence
 
 Each script run writes `.artifacts/verify/<YYYYMMDD-HHMM>-<journeys>/` (ignored by git): `run.md` with the steps, the HEAD commit and PASS or FAIL per journey, and per journey `NN-<label>.png` (the screen after an action) with `NN-<label>.txt` (the accessibility tree at that moment, including an open sheet). A failure adds `NN-failure.png` and `.txt`. Storage checks (the goal, the month shard, the export without the key) are assertions inside the journeys; their outcome is in `run.md`.
@@ -69,4 +83,5 @@ Kills the pid the script started (never by port or process name) and clears `.ar
 ## Helpers
 
 - `scripts/web.sh start | doctor | stop`: the Metro instance, as above. Plain POSIX sh; runs in Git Bash on Windows and in any shell on macOS or Linux.
+- `scripts/android.sh [out.apk]`: a test APK with this checkout's JavaScript, as above. macOS or Linux, with the Android build-tools and a JDK.
 - `scripts/journey.mjs [journey ...]`: the scripted drives, as above. Needs node 20+ and a running server.
